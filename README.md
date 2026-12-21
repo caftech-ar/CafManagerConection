@@ -2,7 +2,7 @@
 
 Administrador de servidores para Windows: sesiones RDP y SSH en pestañas, con carpetas, herencia de
 credenciales y entradas web. Interfaz WPF; el terminal y el cliente RDP van alojados con
-`WindowsFormsHost`, que es lo único para lo que se conserva WinForms. Versión 0.2.2.
+`WindowsFormsHost`, que es lo único para lo que se conserva WinForms. Versión 0.2.3.
 
 Cuatro clases de afirmación de este documento se cruzan contra el código en cada corrida de las
 pruebas: la versión que declara, los nombres de tarea que menciona, los atajos que lista y las
@@ -101,6 +101,21 @@ Una contraseña copiada al portapapeles se borra a los 30 segundos.
 
 Una sesión SSH admite ocho paneles laterales, y cada uno aparece sólo si el servidor lo admite:
 archivos por SFTP, estado, túneles, Docker, nginx, supervisord, puertos a la escucha y procesos.
+
+**Actualizar un stack compose.** Con clic derecho sobre la cabecera de un proyecto compose, o sobre
+cualquiera de sus contenedores, en el panel de Docker se ejecuta `docker compose pull`,
+`docker compose up -d` o las dos seguidas (el up sólo corre si el pull terminó bien). Se usan los
+mismos archivos y directorio con que se levantó el proyecto (`-p`, `-f` y `--project-directory`,
+tomados de `docker compose ls` y de las etiquetas de sus contenedores). El `up -d` pide
+confirmación; el pull no. Si el compose o el directorio ya no existen en el servidor no se ejecuta
+nada y se avisa cuál falta. Al terminar se ve la salida completa y el inventario se refresca. Escala
+con sudo como el resto de las acciones de Docker; tiempo límite de 15 minutos.
+
+**El terminal se comporta como xterm.** El servidor recibe `xterm-256color` y el emulador atiende lo
+que esa entrada de terminfo promete: modificadoras en flechas y teclas de función, Alt como Meta,
+mouse para mc, htop o vim (Shift+arrastre selecciona igual), rueda como flechas en less y man,
+caracteres anchos, colores de 24 bits y borrado con el fondo actual. Dentro del terminal Ctrl+F va
+al servidor; la búsqueda es Ctrl+Shift+F.
 
 ## Notas técnicas que cuesta redescubrir
 
@@ -205,6 +220,14 @@ la v2 de Compose, y `container_name` permite ponerle cualquier cosa.
 `kB`/`MB`/`GB` son de 1000. Tratar todo como 1024 da un 7 % de error en los valores en GB.
 
 **`docker ps --no-trunc` da el identificador de 64 caracteres y `docker stats` el de 12.**
+
+**Compose junta varios `-f` con comas**, tanto en `ConfigFiles` de `docker compose ls` como en la
+etiqueta `com.docker.compose.project.config_files`, y `docker ps` junta todas las etiquetas también
+con comas: un tramo sin `=` es la continuación del valor anterior.
+
+**Llenar la última columna no salta de línea.** xterm deja el salto pendiente hasta el carácter
+siguiente; saltar en el acto dejaba una línea en blanco de más cuando el prompt medía justo el ancho
+y hacía que un retroceso borrara el carácter equivocado.
 
 **El instalador mostraba mojibake donde debía ir un acento.** `makensis` decide la codificación del
 fuente por el BOM, y sin BOM lo lee en la página ANSI del sistema. `Unicode true` no alcanza: eso

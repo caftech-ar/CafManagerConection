@@ -12,7 +12,7 @@ public enum FormaDeCursor
 
 /// <summary>
 /// Emulador VT100/XTerm: consume el flujo de bytes del servidor y lo aplica sobre un <see cref="TerminalBuffer"/>.
-/// El parser sigue la máquina de estados de DEC (la de vt100.net): las secuencias que no se reconocen se
+/// El parser sigue la máquina de estados de DEC de Paul Williams: las secuencias que no se reconocen se
 /// consumen enteras y no dejan rastro en pantalla.
 /// </summary>
 public sealed class VtEmulator

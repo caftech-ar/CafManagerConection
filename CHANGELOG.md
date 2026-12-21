@@ -1,5 +1,37 @@
 # Historial de versiones
 
+## 0.2.3
+
+### Novedades
+
+- **Docker: pull y up -d sobre cualquier proyecto compose**, desde el menú contextual del proyecto o
+  de sus contenedores: *docker compose pull*, *docker compose up -d* y *Pull + up -d*. Usa los
+  archivos y el directorio con que se levantó el stack, confirma antes del `up -d`, avisa si el
+  compose ya no existe, muestra la salida completa al terminar y refresca el inventario.
+- **El mouse llega a las aplicaciones del servidor**: mc, htop, vim con `mouse=a` y tmux reciben
+  clics, arrastre y rueda. Shift+arrastre sigue seleccionando.
+- **Modificadoras como xterm**: Ctrl+flechas salta de palabra, Shift/Ctrl/Alt viajan en flechas,
+  Home/End, Insert/Delete, Re Pág/Av Pág y F1–F12. Alt funciona como Meta con cualquier tecla.
+- **La rueda desplaza less, man y vim** cuando están en pantalla alternativa.
+- **Forma del cursor** a pedido de la aplicación (bloque, subrayado, barra), y contorno cuando el
+  terminal no tiene el foco.
+
+### Corregido
+
+- Ya no se imprime basura con las secuencias DCS/APC (vim, tmux) ni con `CSI > …` que vim manda al
+  arrancar y que se aplicaban como atributos.
+- Llenar la línea exacta dejaba una línea en blanco de más; el retroceso en el borde borraba el
+  carácter equivocado.
+- Los recuadros de mc, htop y dialog salían cortados o torcidos: ahora se dibujan a mano y alineados
+  a la grilla.
+- Los fondos de mc y htop quedaban a medio pintar: el borrado toma el color de fondo actual.
+- Los colores de 24 bits claros salían mal.
+- CJK y emoji ocupan dos columnas y los acentos combinados no corren el cursor.
+- Redimensionar dentro de vim o htop dejaba la pantalla corrida al salir.
+- Ctrl+F llega al servidor (less, vim, readline); la búsqueda del terminal pasa a Ctrl+Shift+F.
+- Las etiquetas de compose de un contenedor levantado con varios `-f` ya no pierden los archivos a
+  partir del segundo.
+
 ## 0.2.2
 
 ### Novedades

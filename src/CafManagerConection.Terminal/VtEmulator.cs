@@ -79,6 +79,9 @@ public sealed class VtEmulator
 
     public TerminalBuffer Buffer { get; private set; }
 
+    /// <summary>La pantalla principal, la que tiene historial, aunque se esté viendo la alternativa.</summary>
+    public TerminalBuffer Principal => _main;
+
     public bool EnPantallaAlternativa => _alternate is not null;
 
     public string? Title { get; private set; }

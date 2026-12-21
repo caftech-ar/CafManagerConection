@@ -29,6 +29,10 @@
 - CJK y emoji ocupan dos columnas y los acentos combinados no corren el cursor.
 - Redimensionar dentro de vim o htop dejaba la pantalla corrida al salir.
 - Ctrl+F llega al servidor (less, vim, readline); la búsqueda del terminal pasa a Ctrl+Shift+F.
+- Alt+F4 cierra la ventana aunque el foco esté en el terminal, y Alt con el numérico vuelve a armar
+  los códigos Alt+0233 de Windows.
+- El subrayado y el tachado ya no se cortan en los espacios.
+- Con vim abierto, cambiar el historial en Preferencias se lo daba a la pantalla alternativa.
 - Las etiquetas de compose de un contenedor levantado con varios `-f` ya no pierden los archivos a
   partir del segundo.
 

@@ -63,7 +63,7 @@ public sealed class TerminalControl : Control
         _blink = new System.Windows.Forms.Timer { Interval = 530 };
         _blink.Tick += (_, _) =>
         {
-            _cursorOn = !_cursorOn;
+            _cursorOn = !_emulator.CursorParpadea || !_cursorOn;
             InvalidateCursor();
         };
     }
@@ -75,8 +75,8 @@ public sealed class TerminalControl : Control
     /// <summary>Se dispara con cada línea que deja la pantalla y pasa al historial; la pantalla alternativa no llega acá.</summary>
     public event EventHandler<string>? LineaArchivada
     {
-        add => _buffer.LineaArchivada += value;
-        remove => _buffer.LineaArchivada -= value;
+        add => _emulator.Principal.LineaArchivada += value;
+        remove => _emulator.Principal.LineaArchivada -= value;
     }
 
     /// <summary>Lo que hay en pantalla ahora, sin el historial.</summary>
@@ -116,7 +116,8 @@ public sealed class TerminalControl : Control
             nueva.Dispose();
         }
 
-        _buffer.ScrollbackLimit = scrollback;
+        // Va a la principal: con vim abierto _buffer es la alternativa, y le daba historial a la pantalla que no debe tenerlo.
+        _emulator.Principal.ScrollbackLimit = scrollback;
         Invalidate();
     }
 
@@ -519,6 +520,23 @@ public sealed class TerminalControl : Control
             var fuente = FuenteCon(celda.Flags);
 
             DibujarTramo(g, linea, inicio, x, y, fuente, tinta);
+
+            // Subrayado y tachado se trazan sobre el tramo entero: con la fuente quedaban cortados en los espacios y en lo que se dibuja de a un carácter.
+            if ((celda.Flags & (CellFlags.Underline | CellFlags.Strike)) != 0)
+            {
+                using var trazo = new SolidBrush(tinta);
+                var grosor = Math.Max(1, _cellHeight / 16);
+
+                if (celda.Flags.HasFlag(CellFlags.Underline))
+                {
+                    g.FillRectangle(trazo, rect.X, rect.Bottom - (2 * grosor), rect.Width, grosor);
+                }
+
+                if (celda.Flags.HasFlag(CellFlags.Strike))
+                {
+                    g.FillRectangle(trazo, rect.X, rect.Y + (_cellHeight / 2), rect.Width, grosor);
+                }
+            }
         }
     }
 
@@ -582,8 +600,6 @@ public sealed class TerminalControl : Control
         var estilo = FontStyle.Regular;
         if (flags.HasFlag(CellFlags.Bold)) { estilo |= FontStyle.Bold; }
         if (flags.HasFlag(CellFlags.Italic)) { estilo |= FontStyle.Italic; }
-        if (flags.HasFlag(CellFlags.Underline)) { estilo |= FontStyle.Underline; }
-        if (flags.HasFlag(CellFlags.Strike)) { estilo |= FontStyle.Strikeout; }
 
         if (estilo == FontStyle.Regular)
         {
@@ -800,6 +816,12 @@ public sealed class TerminalControl : Control
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
+        // Alt+F4 cierra la ventana, como en PuTTY: mandarla al servidor dejaba la aplicación sin cerrar.
+        if (e.KeyCode == Keys.F4 && e.Alt && !e.Control && !e.Shift)
+        {
+            return;
+        }
+
         var accion = DecidirTeclado(e.KeyCode, e.Control, e.Shift, e.Alt);
 
         if (accion != AccionDeTeclado.AlServidor)
@@ -830,7 +852,9 @@ public sealed class TerminalControl : Control
     /// <summary>Lo que escribiría la tecla con el diseño de teclado actual, sin Alt ni Ctrl.</summary>
     private static string? CaracterDeLaTecla(Keys tecla, bool shift)
     {
-        if (tecla is Keys.Menu or Keys.ShiftKey or Keys.ControlKey or Keys.LMenu or Keys.RMenu)
+        // El numérico con Alt arma los códigos Alt+0233 de Windows: no se toca.
+        if (tecla is Keys.Menu or Keys.ShiftKey or Keys.ControlKey or Keys.LMenu or Keys.RMenu
+            or (>= Keys.NumPad0 and <= Keys.Divide))
         {
             return null;
         }
@@ -1081,6 +1105,7 @@ public sealed class TerminalControl : Control
     }
 
     private BotonDeMouse? _botonReportado;
+    private int _ruedaAcumulada;
     private Point _ultimaCeldaReportada = new(-1, -1);
 
     /// <summary>La aplicación pidió el mouse y se está viendo la pantalla en vivo, no el historial.</summary>
@@ -1259,8 +1284,17 @@ public sealed class TerminalControl : Control
             return;
         }
 
-        var muescas = Math.Max(1, Math.Abs(e.Delta) / 120);
-        var arriba = e.Delta > 0;
+        // Los touchpad de precisión mandan fracciones de muesca: se acumulan para no desplazar una muesca entera por cada una.
+        _ruedaAcumulada += e.Delta;
+        var muescas = Math.Abs(_ruedaAcumulada) / 120;
+
+        if (muescas == 0)
+        {
+            return;
+        }
+
+        var arriba = _ruedaAcumulada > 0;
+        _ruedaAcumulada %= 120;
 
         if (!ModifierKeys.HasFlag(Keys.Shift))
         {

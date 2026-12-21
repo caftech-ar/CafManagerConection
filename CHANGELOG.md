@@ -4,6 +4,10 @@
 
 ### Novedades
 
+- **Novedades al actualizar**: la primera vez que se abre una versión nueva se muestra lo que cambió
+  desde la última que se abrió, sacado de este historial, con un botón para ver el historial
+  completo. También se abre desde Preferencias › Acerca de. Reemplaza al aviso de texto fijo, que
+  sólo aparecía si cambiaba la base.
 - **Docker: pull y up -d sobre cualquier proyecto compose**, desde el menú contextual del proyecto o
   de sus contenedores: *docker compose pull*, *docker compose up -d* y *Pull + up -d*. Usa los
   archivos —todos, aunque el stack se haya levantado con varios `-f`—, el directorio y los archivos

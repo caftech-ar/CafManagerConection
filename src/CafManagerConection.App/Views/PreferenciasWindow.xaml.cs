@@ -694,6 +694,11 @@ public partial class PreferenciasWindow : Window
 
     private void AlAbrirWeb(object sender, RoutedEventArgs e) => Abrir("https://caftech.com.ar");
 
+    /// <summary>Muestra las novedades de esta versión, con el historial entero a un botón.</summary>
+    /// <param name="sender">El botón.</param>
+    /// <param name="e">El clic.</param>
+    private void AlVerNovedades(object sender, RoutedEventArgs e) => NovedadesWindow.MostrarLaActual(this);
+
     private void AlCopiarVersion(object sender, RoutedEventArgs e)
     {
         var texto = $"CafManagerConection {VersionDeLaAplicacion.Corta}";

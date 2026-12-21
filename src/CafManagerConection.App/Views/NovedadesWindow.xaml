@@ -1,0 +1,56 @@
+<Window x:Class="CafManagerConection.App.Views.NovedadesWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:temas="clr-namespace:CafManagerConection.App.Themes"
+        Height="640" Width="780"
+        MinHeight="360" MinWidth="520"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        Background="{DynamicResource Lateral}"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
+
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" Style="{StaticResource Tarjeta}" Padding="14,12">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <temas:IconoVectorial Clave="{x:Static temas:IconosDeLaInterfaz.Novedades}"
+                                          Tamano="16" Margin="0,0,8,0"
+                                          Pincel="{DynamicResource IconoAzul}"
+                                          VerticalAlignment="Center" />
+
+                    <TextBlock x:Name="_titulo" Style="{StaticResource Titulo}"
+                               FontSize="18" Margin="0" VerticalAlignment="Center" />
+                </StackPanel>
+
+                <TextBlock x:Name="_subtitulo" Style="{StaticResource Tenue}"
+                           Margin="24,6,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="1" Style="{StaticResource Tarjeta}" Padding="0" Margin="0,10,0,0">
+            <FlowDocumentScrollViewer x:Name="_documento"
+                                      IsToolBarVisible="False"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled" />
+        </Border>
+
+        <Grid Grid.Row="2" Margin="0,12,0,0">
+            <Button x:Name="_verHistorial" Content="Ver el historial completo"
+                    temas:BotonConIcono.Clave="{x:Static temas:IconosDeLaInterfaz.Historial}"
+                    Style="{StaticResource BotonSecundario}"
+                    HorizontalAlignment="Left"
+                    Click="AlVerElHistorial" />
+
+            <Button Content="Cerrar" Style="{StaticResource BotonPrimario}"
+                    HorizontalAlignment="Right"
+                    IsCancel="True" IsDefault="True" MinWidth="90" />
+        </Grid>
+    </Grid>
+</Window>

@@ -297,6 +297,7 @@ encuentra algo, que ataja que el patrón se rompa pero no que el defecto pase.
 | juego de iconos | que un icono del juego apunte a una geometría que `Estilos.xaml` no declara | no |
 | pinceles de la paleta | que un color de la paleta no tenga pincel en los dos temas | no |
 | instalador legible | que un `.nsi` con texto acentuado quede sin BOM y `makensis` lo lea en la página ANSI | no |
+| historial de la versión | que la versión del programa no tenga su sección en `CHANGELOG.md`, que es lo que la aplicación muestra al actualizar | no |
 
 Que un secreto no llegue en claro a la base ni al registro no lo ataja un guardián: lo comprueba
 `task audit:secrets`, que hay que correr a mano con la contraseña que se usó en las pruebas.

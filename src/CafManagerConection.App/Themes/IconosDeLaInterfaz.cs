@@ -99,4 +99,5 @@ public static class IconosDeLaInterfaz
     public const string RedDeDocker = "network";
     public const string CacheDeDocker = "stack-3";
     public const string DiscoDeDocker = "server";
+    public const string Novedades = "bell";
 }

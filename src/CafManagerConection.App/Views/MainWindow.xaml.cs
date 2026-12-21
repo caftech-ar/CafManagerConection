@@ -1169,7 +1169,7 @@ public partial class MainWindow : Window, ISessionHost
     private static string Momento(CopiaDeSeguridad copia) =>
         copia.Momento.LocalDateTime.ToString("g", CultureInfo.CurrentCulture);
 
-    /// <summary>Cuenta una sola vez lo que trae esta versión, en el arranque que actualiza la base.</summary>
+    /// <summary>La primera vez que arranca una versión, muestra lo que cambió desde la última de la que se avisó, sacado del CHANGELOG; en una instalación nueva sólo anota la versión.</summary>
     private async Task AvisarLasNovedadesAsync()
     {
         try
@@ -1186,25 +1186,18 @@ public partial class MainWindow : Window, ISessionHost
 
             await _root.AppSettings.SaveAnnouncedNewsVersionAsync(version).ConfigureAwait(true);
 
-            // Sólo a quien ya venía usando la aplicación: en una instalación nueva no hay novedad
-            // que contar, todo es nuevo.
-            if (!_root.Startup.Migrated)
+            if (_root.Startup.FromVersion == 0)
             {
                 return;
             }
 
-            Services.Dialogos.Informar(
-                this,
-                $"Novedades de la versión {version}",
-                "Las sesiones SSH ahora muestran al pie del terminal una franja con el uso de CPU, "
-                + "memoria y disco del servidor, y guardan una bitácora con todo lo que pasa por el "
-                + "terminal."
-                + Environment.NewLine + Environment.NewLine
-                + "Las dos vienen activas. Se apagan para todas en Preferencias → Sesiones, o para "
-                + "una conexión puntual desde su editor."
-                + Environment.NewLine + Environment.NewLine
-                + "Tené en cuenta que la bitácora guarda también lo que se tipea: una contraseña que "
-                + "el servidor no oculte queda escrita en el archivo.");
+            var historial = NovedadesWindow.Historial();
+            var nuevas = NovedadesWindow.Pendientes(historial, avisada, version);
+
+            if (nuevas.Count > 0)
+            {
+                new NovedadesWindow(historial, nuevas) { Owner = this }.ShowDialog();
+            }
         }
         catch (Exception ex)
         {

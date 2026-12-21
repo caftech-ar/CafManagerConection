@@ -14,15 +14,32 @@ public partial class TextViewerWindow : Window
     /// <summary>Texto original, tal como lo entregó el servidor. Es lo que se copia.</summary>
     private readonly string _original;
 
-    private TextViewerWindow(string titulo, string contenido)
+    private TextViewerWindow(string titulo, string contenido, bool resaltarNginx = true)
     {
         InitializeComponent();
 
         Title = titulo;
         _original = contenido ?? string.Empty;
 
-        MostrarComoCodigo();
+        if (resaltarNginx)
+        {
+            MostrarComoCodigo();
+        }
+        else
+        {
+            MostrarTalCual();
+        }
     }
+
+    /// <summary>Sin resaltado: la salida de un comando no es configuración de nginx y colorearla como tal confunde.</summary>
+    private void MostrarTalCual() =>
+        _codigo.Document = new FlowDocument(
+            new Paragraph(new Run(_original)) { Margin = new Thickness(0) })
+        {
+            PageWidth = 4000,
+            FontFamily = _codigo.FontFamily,
+            FontSize = 13,
+        };
 
     private void MostrarComoCodigo()
     {
@@ -120,4 +137,14 @@ public partial class TextViewerWindow : Window
     /// <summary>Muestra un archivo de configuración con resaltado de sintaxis, en modal y sin seguir nada.</summary>
     public static void Mostrar(Window owner, string titulo, string contenido) =>
         new TextViewerWindow(titulo, contenido) { Owner = owner }.ShowDialog();
+
+    /// <summary>Muestra la salida de un comando tal como llegó, sin resaltado, y la deja al final.</summary>
+    public static void MostrarSalida(Window owner, string titulo, string salida)
+    {
+        var ventana = new TextViewerWindow(titulo, salida, resaltarNginx: false) { Owner = owner };
+
+        // Lo que importa de un pull o un up es cómo terminó, y eso está abajo.
+        ventana.Loaded += (_, _) => ventana._codigo.ScrollToEnd();
+        ventana.ShowDialog();
+    }
 }

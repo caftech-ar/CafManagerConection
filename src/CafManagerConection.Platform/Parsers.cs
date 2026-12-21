@@ -37,7 +37,7 @@ public static class DockerPsParser
                         : "exited";
                 }
 
-                var (proyecto, servicio) = ParseComposeLabels(Texto(raiz, "Labels"));
+                var etiquetas = ParseEtiquetasDeCompose(Texto(raiz, "Labels"));
 
                 resultado.Add(new ContainerInfo(
                     Texto(raiz, "ID"),
@@ -46,8 +46,10 @@ public static class DockerPsParser
                     estado,
                     status,
                     ParsePorts(Texto(raiz, "Ports")),
-                    proyecto,
-                    servicio));
+                    etiquetas.Proyecto,
+                    etiquetas.Servicio,
+                    etiquetas.Directorio,
+                    etiquetas.Archivos));
             }
             catch (JsonException)
             {
@@ -64,13 +66,24 @@ public static class DockerPsParser
     // Deducirlo del nombre falla: el separador cambió entre versiones (_ en la v1, - en la v2).
     internal static (string? Project, string? Service) ParseComposeLabels(string etiquetas)
     {
+        var e = ParseEtiquetasDeCompose(etiquetas);
+
+        return (e.Proyecto, e.Servicio);
+    }
+
+    /// <summary>Todas las etiquetas de compose que sirven para volver a ejecutarlo: proyecto, servicio, directorio y archivos.</summary>
+    // docker ps junta las etiquetas con comas sin escaparlas, y config_files lleva comas propias
+    // cuando el proyecto se levantó con varios -f: un tramo sin «=» es la continuación del valor
+    // anterior y no una etiqueta rota.
+    internal static EtiquetasDeCompose ParseEtiquetasDeCompose(string etiquetas)
+    {
         if (etiquetas.Length == 0)
         {
-            return (null, null);
+            return EtiquetasDeCompose.Ninguna;
         }
 
-        string? proyecto = null;
-        string? servicio = null;
+        var valores = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? ultima = null;
 
         foreach (var par in etiquetas.Split(','))
         {
@@ -78,28 +91,26 @@ public static class DockerPsParser
 
             if (i <= 0)
             {
+                if (ultima is not null && par.Trim().Length > 0)
+                {
+                    valores[ultima] = valores[ultima] + "," + par.Trim();
+                }
+
                 continue;
             }
 
-            var clave = par[..i].Trim();
-            var valor = par[(i + 1)..].Trim();
-
-            if (valor.Length == 0)
-            {
-                continue;
-            }
-
-            if (clave.Equals("com.docker.compose.project", StringComparison.Ordinal))
-            {
-                proyecto = valor;
-            }
-            else if (clave.Equals("com.docker.compose.service", StringComparison.Ordinal))
-            {
-                servicio = valor;
-            }
+            ultima = par[..i].Trim();
+            valores[ultima] = par[(i + 1)..].Trim();
         }
 
-        return (proyecto, servicio);
+        string? Valor(string clave) =>
+            valores.TryGetValue(clave, out var v) && v.Length > 0 ? v : null;
+
+        return new EtiquetasDeCompose(
+            Valor("com.docker.compose.project"),
+            Valor("com.docker.compose.service"),
+            Valor("com.docker.compose.project.working_dir"),
+            Valor("com.docker.compose.project.config_files"));
     }
 
     // Docker lista IPv4 e IPv6 por separado (0.0.0.0:80->80/tcp y :::80->80/tcp); sin la flecha el puerto no sale de la red de Docker.
@@ -133,9 +144,10 @@ public static class DockerPsParser
 /// <summary>Interpreta <c>docker compose ls --format json</c> y <c>docker compose config --services</c>.</summary>
 public static class ComposeParser
 {
-    public static IReadOnlyList<(string Name, string FilePath)> ParseProjects(string salida)
+    public static IReadOnlyList<(string Name, string FilePath, string Status)> ParseProjects(
+        string salida)
     {
-        var resultado = new List<(string, string)>();
+        var resultado = new List<(string, string, string)>();
         var texto = salida.Trim();
 
         if (texto.Length == 0)
@@ -187,10 +199,11 @@ public static class ComposeParser
         {
             var nombre = e.TryGetProperty("Name", out var n) ? n.GetString() : null;
             var archivos = e.TryGetProperty("ConfigFiles", out var c) ? c.GetString() : null;
+            var estado = e.TryGetProperty("Status", out var st) ? st.GetString() : null;
 
             if (!string.IsNullOrEmpty(nombre))
             {
-                resultado.Add((nombre, archivos ?? string.Empty));
+                resultado.Add((nombre, archivos ?? string.Empty, estado ?? string.Empty));
             }
         }
     }
@@ -218,6 +231,15 @@ public static class ComposeParser
 
         return resultado;
     }
+
+    /// <summary>Separa los archivos de <c>ConfigFiles</c>, que compose junta con comas.</summary>
+    public static IReadOnlyList<string> SepararArchivos(string? archivos) =>
+        string.IsNullOrWhiteSpace(archivos)
+            ? []
+            : archivos
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
 
     public static IReadOnlyList<string> ParseServices(string salida) =>
         salida.ReplaceLineEndings("\n")

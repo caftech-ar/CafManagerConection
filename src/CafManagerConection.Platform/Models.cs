@@ -47,7 +47,9 @@ public sealed record ContainerInfo(
     string Status,
     IReadOnlyList<string> PublishedPorts,
     string? ComposeProject = null,
-    string? ComposeService = null)
+    string? ComposeService = null,
+    string? ComposeWorkingDir = null,
+    string? ComposeConfigFiles = null)
 {
     public bool IsRunning =>
         State.Equals("running", StringComparison.OrdinalIgnoreCase);
@@ -103,8 +105,19 @@ public sealed record ContainerUsage(
 
 public sealed record ComposeService(string Name, string? ContainerName, bool IsRunning);
 
+/// <summary>Un proyecto de <c>docker compose ls</c>; <c>FilePath</c> trae los archivos juntos con comas, como los da compose.</summary>
 public sealed record ComposeProject(
-    string Name, string FilePath, IReadOnlyList<ComposeService> Services);
+    string Name, string FilePath, IReadOnlyList<ComposeService> Services, string Status = "")
+{
+    public IReadOnlyList<string> ConfigFiles => ComposeParser.SepararArchivos(FilePath);
+}
+
+/// <summary>Las etiquetas <c>com.docker.compose.*</c> de un contenedor.</summary>
+internal sealed record EtiquetasDeCompose(
+    string? Proyecto, string? Servicio, string? Directorio, string? Archivos)
+{
+    public static EtiquetasDeCompose Ninguna { get; } = new(null, null, null, null);
+}
 
 public sealed record NginxSite(
     string Id,

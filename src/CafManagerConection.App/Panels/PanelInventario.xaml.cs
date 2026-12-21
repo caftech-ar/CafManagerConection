@@ -89,6 +89,15 @@ public partial class PanelInventario : UserControl
         return new Fin(this);
     }
 
+    /// <summary>Cambia el texto de la franja de «trabajando» sin abrir otra ocupación: para lo que tarda minutos y conviene decir cuánto lleva.</summary>
+    protected void ActualizarTrabajando(string texto)
+    {
+        if (_ocupaciones > 0)
+        {
+            _trabajandoTexto.Text = texto;
+        }
+    }
+
     private int _ocupaciones;
 
     private DateTimeOffset? _ultimaConsulta;

@@ -275,7 +275,8 @@ public sealed class PlatformInventory
                 ComposeParser.Correlate(
                     p.Name,
                     servicios.GetValueOrDefault(p.Name, []),
-                    contenedores)))
+                    contenedores),
+                p.Status))
             .ToList();
 
         return InventoryResult<IReadOnlyList<ComposeProject>>.Ok(proyectos);
@@ -283,7 +284,7 @@ public sealed class PlatformInventory
 
     // Con nueve proyectos eran nueve idas y vueltas de unos 97 ms; el exit 0 final evita que un compose faltante descarte todo.
     private async Task<Dictionary<string, IReadOnlyList<string>>> LeerServiciosAsync(
-        IReadOnlyList<(string Name, string FilePath)> proyectos, CancellationToken ct)
+        IReadOnlyList<(string Name, string FilePath, string Status)> proyectos, CancellationToken ct)
     {
         var conArchivo = proyectos
             .Where(p => !string.IsNullOrEmpty(p.FilePath))

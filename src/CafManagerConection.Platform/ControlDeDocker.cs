@@ -17,15 +17,21 @@ public sealed class ControlDeDocker
     private readonly IAppLogger? _logger;
     private readonly Guid _conexion;
     private readonly ISeguidorDeRegistro? _streamer;
+    private readonly int _timeoutDeCompose;
+
+    /// <summary>Tiempo límite de un pull o un up -d: con varias imágenes grandes sobre un enlace lento, diez segundos no alcanzan ni para empezar.</summary>
+    public const int TiempoLimiteDeComposeSegundos = 900;
 
     public ControlDeDocker(
         IEjecutorConPrivilegios runner,
         int timeoutSeconds = 30,
         IAppLogger? logger = null,
-        Guid connectionId = default)
+        Guid connectionId = default,
+        int timeoutDeComposeSegundos = TiempoLimiteDeComposeSegundos)
     {
         _runner = runner;
         _timeout = timeoutSeconds;
+        _timeoutDeCompose = timeoutDeComposeSegundos;
         _logger = logger;
         _conexion = connectionId;
         _streamer = runner as ISeguidorDeRegistro;
@@ -101,6 +107,27 @@ public sealed class ControlDeDocker
             string.IsNullOrWhiteSpace(texto)
                 ? $"Docker no contestó nada al pedirle {verbo}."
                 : texto.Trim());
+    }
+
+    /// <summary>Ejecuta <c>docker compose pull</c>, <c>up -d</c> o las dos sobre un proyecto, y devuelve la salida entera.</summary>
+    /// <remarks>Si falta el archivo compose o el directorio del proyecto no se ejecuta nada y se dice cuál falta.</remarks>
+    public async Task<ResultadoDeCompose> EjecutarComposeAsync(
+        AccionDeCompose accion, DestinoDeCompose destino, CancellationToken ct = default)
+    {
+        if (ComandosDeCompose.Validar(destino) is { } problema)
+        {
+            return new ResultadoDeCompose(DesenlaceDeCompose.NoSeEjecuto, problema);
+        }
+
+        // Igual que con los contenedores: el verbo sí, el proyecto y las rutas no.
+        _logger?.PlatformActionPerformed(
+            _conexion, $"docker compose {ComandosDeCompose.Verbo(accion)}");
+
+        var (ok, salida, error) = await _runner
+            .RunWithSudoAsync(ComandosDeCompose.Armar(accion, destino), _timeoutDeCompose, ct)
+            .ConfigureAwait(false);
+
+        return ComandosDeCompose.Interpretar(ok, salida, error);
     }
 
     // docker stats --no-stream va último: es el que tarda, y así lo demás ya está leído si corta el tiempo límite.

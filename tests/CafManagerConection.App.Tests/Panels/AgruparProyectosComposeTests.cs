@@ -95,4 +95,36 @@ public sealed class AgruparProyectosComposeTests
 
         Assert.Equal(["alfa", "zeta"], agrupados.Select(g => g.Nombre));
     }
+
+    [Fact]
+    public void Un_up_arranca_los_detenidos_y_los_que_nunca_tuvieron_contenedor()
+    {
+        var todos = new List<ContainerInfo>
+        {
+            Contenedor("miapp-web-1", "running", "miapp", "web"),
+            Contenedor("miapp-worker-1", "exited", "miapp", "worker"),
+            Contenedor("otro-db-1", "exited", "otro", "db"),
+        };
+
+        var proyectos = new List<ComposeProject>
+        {
+            new("miapp", "/srv/miapp/docker-compose.yml",
+                [
+                    new ComposeService("web", "miapp-web-1", true),
+                    new ComposeService("worker", "miapp-worker-1", false),
+                    new ComposeService("cache", null, false),
+                ]),
+        };
+
+        Assert.Equal(
+            ["cache", "worker"], DockerPanel.ServiciosQueArrancan("miapp", todos, proyectos));
+    }
+
+    [Fact]
+    public void Si_todo_corre_un_up_no_arranca_nada_nuevo()
+    {
+        var todos = new List<ContainerInfo> { Contenedor("miapp-web-1", "running", "miapp", "web") };
+
+        Assert.Empty(DockerPanel.ServiciosQueArrancan("miapp", todos, []));
+    }
 }

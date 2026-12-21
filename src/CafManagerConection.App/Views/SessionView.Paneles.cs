@@ -31,6 +31,7 @@ public enum TipoPanel
 internal sealed class EjecutorRemoto(SshCommandRunner runner)
     : IEjecutorConPrivilegios, ISeguidorDeRegistro
 {
+    /// <inheritdoc />
     public Task<IAsyncDisposable> SeguirAsync(
         string command,
         Action<string> onLinea,
@@ -38,6 +39,7 @@ internal sealed class EjecutorRemoto(SshCommandRunner runner)
         CancellationToken ct = default) =>
         runner.SeguirAsync(command, onLinea, onCerrado, ct);
 
+    /// <inheritdoc />
     public async Task<(bool Success, string Output, string Error)> RunAsync(
         string command, int timeoutSeconds, CancellationToken ct = default)
     {
@@ -45,11 +47,27 @@ internal sealed class EjecutorRemoto(SshCommandRunner runner)
         return (r.Success, r.Output, r.Error);
     }
 
+    /// <inheritdoc />
     public async Task<(bool Success, string Output, string Error)> RunWithSudoAsync(
         string command, int timeoutSeconds, CancellationToken ct = default)
     {
         var r = await runner
             .RunWithSudoFallbackAsync(command, timeoutSeconds, ct).ConfigureAwait(false);
+
+        return (r.Success, r.Output, r.Error);
+    }
+
+    /// <inheritdoc />
+    public async Task<(bool Success, string Output, string Error)> EjecutarEnVivoAsync(
+        string command,
+        int timeoutSeconds,
+        Action<string> alRecibir,
+        Func<string, bool>? escalarSi = null,
+        CancellationToken ct = default)
+    {
+        var r = await runner
+            .EjecutarEnVivoAsync(command, timeoutSeconds, alRecibir, escalarSi, ct)
+            .ConfigureAwait(false);
 
         return (r.Success, r.Output, r.Error);
     }

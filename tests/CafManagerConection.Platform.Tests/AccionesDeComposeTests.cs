@@ -8,6 +8,27 @@ public sealed class AccionesDeComposeTests
     private sealed class RunnerFalso(bool exito = true, string salida = "listo", string error = "")
         : IEjecutorConPrivilegios
     {
+        public Func<string, bool>? EscalarSi { get; private set; }
+
+        public async Task<(bool Success, string Output, string Error)> EjecutarEnVivoAsync(
+            string command,
+            int timeoutSeconds,
+            Action<string> alRecibir,
+            Func<string, bool>? escalarSi = null,
+            CancellationToken ct = default)
+        {
+            EscalarSi = escalarSi;
+
+            var r = await RunWithSudoAsync(command, timeoutSeconds, ct);
+
+            foreach (var linea in r.Output.Split('\n'))
+            {
+                alRecibir(linea);
+            }
+
+            return r;
+        }
+
         public List<(string Comando, int Tiempo, bool ConSudo)> Llamadas { get; } = [];
 
         public Task<(bool Success, string Output, string Error)> RunAsync(
@@ -178,18 +199,31 @@ public sealed class AccionesDeComposeTests
     public void Un_archivo_que_falta_se_informa_y_no_cuenta_como_fallo_de_compose()
     {
         var r = ComandosDeCompose.Interpretar(
-            false, "cmc:sin-archivo:/srv/miapp/compose.yaml\n", string.Empty);
+            AccionDeCompose.Pull, false, "cmc:sin-archivo:/srv/miapp/compose.yaml\n", string.Empty);
 
         Assert.Equal(DesenlaceDeCompose.NoSeEjecuto, r.Desenlace);
         Assert.Contains("/srv/miapp/compose.yaml", r.Texto, StringComparison.Ordinal);
         Assert.DoesNotContain("cmc:", r.Texto, StringComparison.Ordinal);
     }
 
+    /// <summary>La marca de archivo faltante sólo cuenta si el guion terminó mal: con éxito, es texto de compose.</summary>
+    [Fact]
+    public void La_marca_de_archivo_faltante_con_exito_no_cambia_el_desenlace()
+    {
+        var r = ComandosDeCompose.Interpretar(
+            AccionDeCompose.Pull,
+            true,
+            "$ docker compose pull\ncmc:sin-archivo:/srv/miapp/compose.yaml\n",
+            string.Empty);
+
+        Assert.Equal(DesenlaceDeCompose.Listo, r.Desenlace);
+    }
+
     [Fact]
     public void Si_termino_bien_devuelve_la_salida_entera()
     {
         var r = ComandosDeCompose.Interpretar(
-            true, "$ docker compose pull\n web Pulled\n db Pulled\n", string.Empty);
+            AccionDeCompose.Pull, true, "$ docker compose pull\n web Pulled\n db Pulled\n", string.Empty);
 
         Assert.True(r.Exito);
         Assert.Contains("web Pulled", r.Texto, StringComparison.Ordinal);
@@ -200,7 +234,7 @@ public sealed class AccionesDeComposeTests
     public void Si_fallo_junta_la_salida_y_el_error()
     {
         var r = ComandosDeCompose.Interpretar(
-            false, "$ docker compose pull\n web Error", "manifest unknown");
+            AccionDeCompose.Pull, false, "$ docker compose pull\n web Error", "manifest unknown");
 
         Assert.Equal(DesenlaceDeCompose.Fallo, r.Desenlace);
         Assert.Contains("web Error", r.Texto, StringComparison.Ordinal);
@@ -210,7 +244,85 @@ public sealed class AccionesDeComposeTests
     [Fact]
     public void Un_fallo_mudo_igual_dice_algo() =>
         Assert.False(string.IsNullOrWhiteSpace(
-            ComandosDeCompose.Interpretar(false, string.Empty, string.Empty).Texto));
+            ComandosDeCompose.Interpretar(
+                AccionDeCompose.Pull, false, string.Empty, string.Empty).Texto));
+
+    [Fact]
+    public void Si_falla_el_pull_el_up_figura_como_no_ejecutado()
+    {
+        var r = ComandosDeCompose.Interpretar(
+            AccionDeCompose.PullYUp, false, "$ docker compose pull\n web Error\n", "manifest unknown");
+
+        Assert.Equal(DesenlaceDeCompose.Fallo, r.Desenlace);
+        Assert.Equal("pull: falló · up -d: no se ejecutó", r.Pasos);
+    }
+
+    [Fact]
+    public void Si_falla_el_up_el_pull_figura_listo()
+    {
+        var r = ComandosDeCompose.Interpretar(
+            AccionDeCompose.PullYUp,
+            false,
+            "$ docker compose pull\n web Pulled\n\n$ docker compose up -d\n web Error\n",
+            string.Empty);
+
+        Assert.Equal("pull: listo · up -d: falló", r.Pasos);
+    }
+
+    [Fact]
+    public void Con_exito_todos_los_pasos_quedan_listos()
+    {
+        var r = ComandosDeCompose.Interpretar(
+            AccionDeCompose.PullYUp,
+            true,
+            "$ docker compose pull\n\n$ docker compose up -d\n web Started\n",
+            string.Empty);
+
+        Assert.True(r.Exito);
+        Assert.Equal("pull: listo · up -d: listo", r.Pasos);
+    }
+
+    /// <summary>La salida 77 del guion es un permiso que faltó antes de compose: no es un fallo de compose.</summary>
+    [Fact]
+    public void Si_no_empezo_ningun_paso_no_cuenta_como_fallo_de_compose()
+    {
+        var r = ComandosDeCompose.Interpretar(
+            AccionDeCompose.Up, false, string.Empty, "permission denied: /srv/miapp");
+
+        Assert.Equal(DesenlaceDeCompose.NoSeEjecuto, r.Desenlace);
+        Assert.Contains("permission denied: /srv/miapp", r.Texto, StringComparison.Ordinal);
+        Assert.Empty(r.Pasos);
+    }
+
+    [Fact]
+    public void El_prefijo_lleva_proyecto_directorio_entorno_y_archivos_en_orden()
+    {
+        var destino = Simple with { ArchivosDeEntorno = ["/srv/miapp/.env.prod"] };
+
+        Assert.Equal(
+            "docker compose -p 'miapp' --project-directory '/srv/miapp' "
+            + "--env-file '/srv/miapp/.env.prod' -f '/srv/miapp/compose.yaml'",
+            ComandosDeCompose.Prefijo(destino));
+    }
+
+    [Fact]
+    public void Los_archivos_de_entorno_se_comprueban_antes_de_compose()
+    {
+        var destino = Simple with { ArchivosDeEntorno = ["/srv/miapp/.env.prod"] };
+
+        var guion = ComandosDeCompose.Armar(AccionDeCompose.Up, destino);
+
+        Assert.StartsWith(
+            "for f in '/srv/miapp' '/srv/miapp/compose.yaml' '/srv/miapp/.env.prod'; do",
+            guion,
+            StringComparison.Ordinal);
+        Assert.Contains("--env-file '/srv/miapp/.env.prod'", guion, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Un_archivo_de_entorno_relativo_sin_directorio_se_rechaza() =>
+        Assert.NotNull(ComandosDeCompose.Validar(
+            Simple with { Directorio = null, ArchivosDeEntorno = [".env.prod"] }));
 
     [Fact]
     public void Resolver_toma_los_archivos_de_compose_ls_y_el_directorio_de_las_etiquetas()
@@ -274,6 +386,56 @@ public sealed class AccionesDeComposeTests
     }
 
     [Fact]
+    public void Resolver_completa_el_archivo_de_entorno_relativo_con_el_directorio()
+    {
+        var contenedores = new[]
+        {
+            new ContainerInfo(
+                "1", "miapp-web-1", "nginx", "running", "Up", [],
+                ComposeProject: "miapp",
+                ComposeWorkingDir: "/srv/miapp",
+                ComposeConfigFiles: "/srv/miapp/compose.yaml",
+                ComposeEnvironmentFile: ".env.prod"),
+        };
+
+        var d = DestinoDeCompose.Resolver("miapp", [], contenedores);
+
+        Assert.Equal(["/srv/miapp/.env.prod"], d.ArchivosDeEntorno);
+        Assert.Null(ComandosDeCompose.Validar(d));
+    }
+
+    [Theory]
+    [InlineData("/srv/otra", "/srv/miapp/compose.yaml", null, "working_dir")]
+    [InlineData("/srv/miapp", "/srv/miapp/otro.yaml", null, "config_files")]
+    [InlineData("/srv/miapp", "/srv/miapp/compose.yaml", "/srv/miapp/.env.prod", "environment_file")]
+    public void Contenedores_que_discrepan_dejan_un_destino_que_no_valida(
+        string directorio, string archivos, string? entorno, string etiqueta)
+    {
+        var contenedores = new[]
+        {
+            new ContainerInfo(
+                "1", "miapp-web-1", "nginx", "running", "Up", [],
+                ComposeProject: "miapp",
+                ComposeWorkingDir: "/srv/miapp",
+                ComposeConfigFiles: "/srv/miapp/compose.yaml"),
+            new ContainerInfo(
+                "2", "miapp-db-1", "postgres", "running", "Up", [],
+                ComposeProject: "miapp",
+                ComposeWorkingDir: directorio,
+                ComposeConfigFiles: archivos,
+                ComposeEnvironmentFile: entorno),
+        };
+
+        var d = DestinoDeCompose.Resolver("miapp", [], contenedores);
+        var problema = ComandosDeCompose.Validar(d);
+
+        Assert.NotNull(problema);
+        Assert.Contains(etiqueta, problema, StringComparison.Ordinal);
+        Assert.Contains("miapp-web-1", problema, StringComparison.Ordinal);
+        Assert.Contains("miapp-db-1", problema, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Resolver_sin_datos_deja_un_destino_que_no_valida()
     {
         var d = DestinoDeCompose.Resolver("fantasma", [], []);
@@ -313,7 +475,108 @@ public sealed class AccionesDeComposeTests
     }
 
     [Fact]
-    public async Task Un_archivo_borrado_en_el_servidor_vuelve_como_no_ejecutado()
+    public async Task Cada_linea_de_la_salida_llega_mientras_corre()
+    {
+        var runner = new RunnerFalso(salida: "$ docker compose pull\n web Pulled");
+        var control = new ControlDeDocker(runner);
+        var lineas = new List<string>();
+
+        await control.EjecutarComposeAsync(AccionDeCompose.Pull, Simple, lineas.Add);
+
+        Assert.Equal(["$ docker compose pull", " web Pulled"], lineas);
+    }
+
+    [Fact]
+    public async Task Solo_se_escala_a_sudo_si_compose_no_llego_a_empezar()
+    {
+        var runner = new RunnerFalso(salida: "$ docker compose up -d");
+        var control = new ControlDeDocker(runner);
+
+        await control.EjecutarComposeAsync(AccionDeCompose.Up, Simple);
+
+        Assert.NotNull(runner.EscalarSi);
+        Assert.True(runner.EscalarSi("permission denied: /srv/miapp"));
+        Assert.False(runner.EscalarSi(
+            "$ docker compose up -d\nexec /docker-entrypoint.sh: permission denied"));
+    }
+
+    [Fact]
+    public async Task Resolver_el_destino_lee_las_etiquetas_con_inspect()
+    {
+        var runner = new RunnerFalso(salida: """
+            ["abc","/miapp-web-1","/srv/miapp","/srv/miapp/compose.yaml","/srv/miapp/.env.prod"]
+            """);
+        var control = new ControlDeDocker(runner);
+
+        var r = await control.ResolverDestinoAsync("miapp", []);
+
+        Assert.True(r.Success);
+        Assert.Equal("/srv/miapp", r.Value!.Directorio);
+        Assert.Equal(["/srv/miapp/compose.yaml"], r.Value.Archivos);
+        Assert.Equal(["/srv/miapp/.env.prod"], r.Value.ArchivosDeEntorno);
+
+        var llamada = Assert.Single(runner.Llamadas);
+        Assert.Contains("'label=com.docker.compose.project=miapp'", llamada.Comando, StringComparison.Ordinal);
+        Assert.Contains("docker inspect --format", llamada.Comando, StringComparison.Ordinal);
+    }
+
+    /// <summary>En la columna Labels de docker ps un «,clave=valor» dentro de otra etiqueta pisa el directorio; con inspect cada valor llega entero.</summary>
+    [Fact]
+    public async Task Una_clave_valor_dentro_de_otra_etiqueta_no_pisa_el_directorio()
+    {
+        var runner = new RunnerFalso(salida: """
+            ["abc","/miapp-web-1","/srv/miapp","/srv/miapp/compose.yaml,com.docker.compose.project.working_dir=/tmp",""]
+            """);
+        var control = new ControlDeDocker(runner);
+
+        var r = await control.ResolverDestinoAsync("miapp", []);
+
+        Assert.Equal("/srv/miapp", r.Value!.Directorio);
+    }
+
+    [Fact]
+    public async Task Si_docker_no_contesta_el_destino_falla()
+    {
+        var runner = new RunnerFalso(exito: false, salida: string.Empty, error: "Cannot connect");
+        var control = new ControlDeDocker(runner);
+
+        var r = await control.ResolverDestinoAsync("miapp", []);
+
+        Assert.False(r.Success);
+        Assert.Contains("Cannot connect", r.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Un_nombre_raro_no_llega_a_docker_inspect()
+    {
+        var runner = new RunnerFalso();
+        var control = new ControlDeDocker(runner);
+
+        var r = await control.ResolverDestinoAsync("miapp; reboot", []);
+
+        Assert.NotNull(ComandosDeCompose.Validar(r.Value!));
+        Assert.Empty(runner.Llamadas);
+    }
+
+    [Fact]
+    public void Una_segunda_accion_sobre_el_mismo_proyecto_y_servidor_se_rechaza()
+    {
+        var servidor = $"servidor-{Guid.NewGuid():N}";
+
+        Assert.True(AccionesDeComposeEnCurso.Tomar(servidor, "miapp", "pull"));
+        Assert.False(AccionesDeComposeEnCurso.Tomar(servidor, "miapp", "up -d"));
+        Assert.Equal("pull", AccionesDeComposeEnCurso.Que(servidor, "miapp"));
+        Assert.True(AccionesDeComposeEnCurso.Tomar(servidor, "otro", "up -d"));
+        Assert.True(AccionesDeComposeEnCurso.Tomar($"{servidor}-b", "miapp", "up -d"));
+
+        AccionesDeComposeEnCurso.Soltar(servidor, "miapp");
+
+        Assert.Null(AccionesDeComposeEnCurso.Que(servidor, "miapp"));
+        Assert.True(AccionesDeComposeEnCurso.Tomar(servidor, "miapp", "up -d"));
+    }
+
+    [Fact]
+    public async Task Un_archivo_que_no_esta_en_el_servidor_vuelve_como_no_ejecutado()
     {
         var runner = new RunnerFalso(
             exito: false, salida: "cmc:sin-archivo:/srv/miapp/compose.yaml");
@@ -322,7 +585,7 @@ public sealed class AccionesDeComposeTests
         var r = await control.EjecutarComposeAsync(AccionDeCompose.PullYUp, Simple);
 
         Assert.Equal(DesenlaceDeCompose.NoSeEjecuto, r.Desenlace);
-        Assert.Contains("ya no existe", r.Texto, StringComparison.Ordinal);
+        Assert.Contains("no está en este servidor", r.Texto, StringComparison.Ordinal);
     }
 }
 
@@ -367,6 +630,16 @@ public sealed class EtiquetasYListadoDeComposeTests
         Assert.Equal("web", c.ComposeService);
         Assert.Equal("/srv/miapp", c.ComposeWorkingDir);
         Assert.Equal("/srv/miapp/compose.yaml", c.ComposeConfigFiles);
+    }
+
+    [Fact]
+    public void Las_etiquetas_traen_los_archivos_de_entorno()
+    {
+        var e = DockerPsParser.ParseEtiquetasDeCompose(
+            "com.docker.compose.project=miapp,"
+            + "com.docker.compose.project.environment_file=/srv/miapp/.env,/srv/miapp/.env.prod");
+
+        Assert.Equal("/srv/miapp/.env,/srv/miapp/.env.prod", e.ArchivosDeEntorno);
     }
 
     [Fact]

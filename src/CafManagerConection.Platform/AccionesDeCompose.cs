@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using CafManagerConection.UseCases.Abstractions;
 
@@ -26,20 +27,33 @@ public enum DesenlaceDeCompose
     NoSeEjecuto,
 }
 
-/// <summary>Lo que devolvió una acción de compose. <c>Texto</c> es la salida combinada, o el motivo si no se ejecutó.</summary>
-public sealed record ResultadoDeCompose(DesenlaceDeCompose Desenlace, string Texto)
+/// <summary>Lo que devolvió una acción de compose.</summary>
+/// <param name="Desenlace">Si terminó bien, mal o no llegó a ejecutarse.</param>
+/// <param name="Texto">La salida combinada, o el motivo si no se ejecutó.</param>
+/// <param name="Pasos">Cómo terminó cada paso, como «pull: falló · up -d: no se ejecutó»; vacío si no empezó ninguno.</param>
+public sealed record ResultadoDeCompose(DesenlaceDeCompose Desenlace, string Texto, string Pasos = "")
 {
     public bool Exito => Desenlace == DesenlaceDeCompose.Listo;
 }
 
-/// <summary>Con qué se identifica un proyecto compose para volver a ejecutarlo: nombre, archivos y directorio del proyecto.</summary>
+/// <summary>Con qué se identifica un proyecto compose para volver a ejecutarlo: nombre, archivos, directorio y archivos de entorno.</summary>
 /// <param name="Proyecto">El nombre que va en <c>-p</c>.</param>
 /// <param name="Archivos">Rutas absolutas en el servidor, en el orden en que se pasan con <c>-f</c>.</param>
 /// <param name="Directorio">El <c>--project-directory</c> original, si se conoce; sin él compose usa el del primer archivo.</param>
+/// <param name="ArchivosDeEntorno">Los <c>--env-file</c> con que se levantó; sin ellos compose lee el <c>.env</c> del directorio.</param>
+/// <param name="Discrepancia">Por qué no se puede repetir: los contenedores del proyecto se levantaron con datos distintos.</param>
 public sealed record DestinoDeCompose(
-    string Proyecto, IReadOnlyList<string> Archivos, string? Directorio)
+    string Proyecto,
+    IReadOnlyList<string> Archivos,
+    string? Directorio,
+    IReadOnlyList<string>? ArchivosDeEntorno = null,
+    string? Discrepancia = null)
 {
     /// <summary>Arma el destino con lo que se sabe del proyecto: los archivos de <c>docker compose ls</c> y, si faltan, los de las etiquetas de sus contenedores.</summary>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    /// <param name="proyectos">Lo que informó <c>docker compose ls</c>.</param>
+    /// <param name="contenedores">Contenedores con sus etiquetas de compose; los de otros proyectos se ignoran.</param>
+    /// <returns>El destino, con <see cref="Discrepancia"/> si los contenedores no coinciden.</returns>
     // compose ls no informa el directorio del proyecto: sale de la etiqueta working_dir. Importa
     // porque de ahí se leen el .env y las rutas relativas de los volúmenes.
     public static DestinoDeCompose Resolver(
@@ -52,9 +66,8 @@ public sealed record DestinoDeCompose(
             .ToList();
 
         var directorio = propios
-            .Select(c => c.ComposeWorkingDir)
-            .FirstOrDefault(d => !string.IsNullOrWhiteSpace(d))
-            ?.Trim();
+            .Select(c => Limpio(c.ComposeWorkingDir))
+            .FirstOrDefault(d => d is not null);
 
         var archivos = proyectos
             .FirstOrDefault(p => string.Equals(p.Name, proyecto, StringComparison.Ordinal))
@@ -62,20 +75,72 @@ public sealed record DestinoDeCompose(
 
         if (archivos.Count == 0)
         {
-            archivos = propios
-                .Select(c => ComposeParser.SepararArchivos(c.ComposeConfigFiles))
-                .FirstOrDefault(a => a.Count > 0) ?? [];
+            archivos = DeLasEtiquetas(propios, c => c.ComposeConfigFiles);
         }
 
-        // Una ruta relativa sólo tiene sentido contra el directorio del proyecto.
-        var absolutos = archivos
+        return new DestinoDeCompose(
+            proyecto,
+            Completar(archivos, directorio),
+            directorio,
+            Completar(DeLasEtiquetas(propios, c => c.ComposeEnvironmentFile), directorio),
+            DiscrepanciaEntre(proyecto, propios));
+    }
+
+    /// <summary>Si la ruta es absoluta en el servidor.</summary>
+    /// <param name="ruta">La ruta.</param>
+    /// <returns>True si empieza con «/».</returns>
+    internal static bool EsAbsoluta(string ruta) => ruta.StartsWith('/');
+
+    /// <summary>Los archivos de la primera etiqueta que traiga alguno.</summary>
+    /// <param name="propios">Los contenedores del proyecto.</param>
+    /// <param name="etiqueta">Qué etiqueta leer de cada uno.</param>
+    /// <returns>Los archivos, separados; vacío si ningún contenedor los informa.</returns>
+    private static IReadOnlyList<string> DeLasEtiquetas(
+        IReadOnlyList<ContainerInfo> propios, Func<ContainerInfo, string?> etiqueta) =>
+        propios
+            .Select(c => ComposeParser.SepararArchivos(etiqueta(c)))
+            .FirstOrDefault(a => a.Count > 0) ?? [];
+
+    /// <summary>Completa las rutas relativas con el directorio del proyecto, que es lo único contra lo que tienen sentido.</summary>
+    /// <param name="rutas">Las rutas como las informa el servidor.</param>
+    /// <param name="directorio">El directorio del proyecto, o null si no se conoce.</param>
+    /// <returns>Las rutas; las relativas quedan como venían si no hay directorio.</returns>
+    private static IReadOnlyList<string> Completar(IReadOnlyList<string> rutas, string? directorio) =>
+        rutas
             .Select(a => EsAbsoluta(a) || directorio is null ? a : $"{directorio.TrimEnd('/')}/{a}")
             .ToList();
 
-        return new DestinoDeCompose(proyecto, absolutos, directorio);
+    /// <summary>Qué etiquetas difieren entre los contenedores del proyecto, con el valor de cada uno.</summary>
+    /// <param name="proyecto">El nombre del proyecto, para el mensaje.</param>
+    /// <param name="propios">Los contenedores del proyecto.</param>
+    /// <returns>El mensaje para el usuario, o null si todos coinciden.</returns>
+    private static string? DiscrepanciaEntre(string proyecto, IReadOnlyList<ContainerInfo> propios)
+    {
+        (string Nombre, Func<ContainerInfo, string?> Valor)[] etiquetas =
+        [
+            ("working_dir", c => c.ComposeWorkingDir),
+            ("config_files", c => c.ComposeConfigFiles),
+            ("environment_file", c => c.ComposeEnvironmentFile),
+        ];
+
+        var distintas = etiquetas
+            .Where(e => propios.Select(c => Limpio(e.Valor(c))).Distinct(StringComparer.Ordinal).Count() > 1)
+            .Select(e => $"{e.Nombre}: "
+                         + string.Join("; ", propios.Select(c => $"{c.Name} = {Limpio(e.Valor(c)) ?? "—"}")))
+            .ToList();
+
+        return distintas.Count == 0
+            ? null
+            : $"Los contenedores del proyecto «{proyecto}» no se levantaron todos con los mismos "
+              + "datos y no se sabe cuáles repetir. No se ejecutó nada.\n"
+              + string.Join('\n', distintas);
     }
 
-    internal static bool EsAbsoluta(string ruta) => ruta.StartsWith('/');
+    /// <summary>El valor sin espacios alrededor.</summary>
+    /// <param name="valor">El valor de una etiqueta.</param>
+    /// <returns>El valor, o null si está vacío.</returns>
+    private static string? Limpio(string? valor) =>
+        string.IsNullOrWhiteSpace(valor) ? null : valor.Trim();
 }
 
 /// <summary>Arma e interpreta <c>docker compose pull</c> y <c>up -d</c> sobre un proyecto cualquiera del servidor.</summary>
@@ -103,6 +168,11 @@ public static class ComandosDeCompose
             return $"«{destino.Proyecto}» no parece un nombre de proyecto compose y no se envió nada.";
         }
 
+        if (destino.Discrepancia is { } discrepancia)
+        {
+            return discrepancia;
+        }
+
         if (destino.Archivos.Count == 0)
         {
             return $"No se sabe con qué archivo se levantó el proyecto «{destino.Proyecto}»: "
@@ -116,6 +186,12 @@ public static class ComandosDeCompose
                    + "relativa y no se conoce su directorio. No se ejecutó nada.";
         }
 
+        if (destino.ArchivosDeEntorno?.FirstOrDefault(a => !DestinoDeCompose.EsAbsoluta(a)) is { } entorno)
+        {
+            return $"El proyecto «{destino.Proyecto}» declara el archivo de entorno «{entorno}» con "
+                   + "una ruta relativa y no se conoce su directorio. No se ejecutó nada.";
+        }
+
         if (destino.Directorio is { } dir && !DestinoDeCompose.EsAbsoluta(dir))
         {
             return $"El directorio del proyecto «{destino.Proyecto}» no es una ruta absoluta "
@@ -125,15 +201,11 @@ public static class ComandosDeCompose
         return null;
     }
 
-    /// <summary>El guion que se envía. Antes de llamar a compose comprueba que existan el directorio y cada archivo.</summary>
-    /// <exception cref="ArgumentException">Si <see cref="Validar"/> encuentra un problema.</exception>
-    public static string Armar(AccionDeCompose accion, DestinoDeCompose destino)
+    /// <summary>El comienzo de toda línea de compose sobre el destino, sin verbo y sin validar.</summary>
+    /// <param name="destino">El proyecto con sus archivos, directorio y archivos de entorno.</param>
+    /// <returns><c>docker compose -p … --project-directory … --env-file … -f …</c>, cada valor entrecomillado.</returns>
+    public static string Prefijo(DestinoDeCompose destino)
     {
-        if (Validar(destino) is { } problema)
-        {
-            throw new ArgumentException(problema, nameof(destino));
-        }
-
         var linea = new StringBuilder("docker compose -p ")
             .Append(ShellPosix.EntreComillas(destino.Proyecto));
 
@@ -142,17 +214,38 @@ public static class ComandosDeCompose
             linea.Append(" --project-directory ").Append(ShellPosix.EntreComillas(directorio));
         }
 
+        foreach (var entorno in destino.ArchivosDeEntorno ?? [])
+        {
+            linea.Append(" --env-file ").Append(ShellPosix.EntreComillas(entorno));
+        }
+
         foreach (var archivo in destino.Archivos)
         {
             linea.Append(" -f ").Append(ShellPosix.EntreComillas(archivo));
         }
 
-        var compose = linea.ToString();
+        return linea.ToString();
+    }
 
-        // Las rutas a comprobar van entrecomilladas una por una, igual que en compose.
+    /// <summary>El guion que se envía. Antes de llamar a compose comprueba que existan el directorio y cada archivo.</summary>
+    /// <param name="accion">Qué pasos se ejecutan.</param>
+    /// <param name="destino">El proyecto.</param>
+    /// <returns>El guion, con saltos de línea Unix.</returns>
+    /// <exception cref="ArgumentException">Si <see cref="Validar"/> encuentra un problema.</exception>
+    public static string Armar(AccionDeCompose accion, DestinoDeCompose destino)
+    {
+        if (Validar(destino) is { } problema)
+        {
+            throw new ArgumentException(problema, nameof(destino));
+        }
+
+        var compose = Prefijo(destino);
+
         var rutas = string.Join(
             ' ',
-            (destino.Directorio is null ? destino.Archivos : destino.Archivos.Prepend(destino.Directorio))
+            (destino.Directorio is null ? [] : new[] { destino.Directorio })
+            .Concat(destino.Archivos)
+            .Concat(destino.ArchivosDeEntorno ?? [])
             .Select(ShellPosix.EntreComillas));
 
         // Si la ruta no existe se sube hasta el primer antecesor que sí: si ese no deja entrar, el
@@ -171,23 +264,58 @@ public static class ComandosDeCompose
 
         // 2>&1 en cada paso: compose escribe el progreso por la salida de error y así llega
         // intercalado con el resto en el orden en que pasó.
-        string[] pasos = accion switch
-        {
-            AccionDeCompose.Pull => [Paso(compose, "pull")],
-            AccionDeCompose.Up => [Paso(compose, "up -d")],
-            _ => [Paso(compose, "pull"), "echo", Paso(compose, "up -d")],
-        };
+        var pasos = Verbos(accion).Select(v => Paso(compose, v));
 
-        guion.Append(string.Join(" &&\n", pasos)).Append('\n');
+        guion.Append(string.Join(" &&\necho &&\n", pasos)).Append('\n');
 
         return guion.ToString();
     }
 
+    /// <summary>Los verbos de compose que ejecuta la acción, en orden.</summary>
+    /// <param name="accion">La acción.</param>
+    /// <returns>«pull», «up -d» o los dos.</returns>
+    private static string[] Verbos(AccionDeCompose accion) => accion switch
+    {
+        AccionDeCompose.Pull => ["pull"],
+        AccionDeCompose.Up => ["up -d"],
+        _ => ["pull", "up -d"],
+    };
+
+    /// <summary>Cuántos pasos llegaron a empezar, según las líneas <c>$ docker compose …</c> que imprime el guion antes de cada uno.</summary>
+    /// <param name="accion">La acción que se ejecutó.</param>
+    /// <param name="salida">La salida del guion, entera o hasta donde llegó.</param>
+    /// <returns>De 0 a la cantidad de pasos de la acción.</returns>
+    internal static int PasosQueEmpezaron(AccionDeCompose accion, string salida)
+    {
+        var lineas = salida
+            .ReplaceLineEndings("\n")
+            .Split('\n')
+            .Select(l => l.Trim())
+            .ToHashSet(StringComparer.Ordinal);
+
+        return Verbos(accion).TakeWhile(v => lineas.Contains(Anuncio(v))).Count();
+    }
+
+    /// <summary>Un paso del guion: anuncia el verbo y ejecuta compose con la salida de error intercalada.</summary>
+    /// <param name="compose">El prefijo de compose.</param>
+    /// <param name="verbo">«pull» o «up -d».</param>
+    /// <returns>La línea del paso.</returns>
     private static string Paso(string compose, string verbo) =>
-        $"echo '$ docker compose {verbo}' && {compose} {verbo} 2>&1";
+        $"echo '{Anuncio(verbo)}' && {compose} {verbo} 2>&1";
+
+    /// <summary>La línea que el guion imprime antes de cada paso.</summary>
+    /// <param name="verbo">«pull» o «up -d».</param>
+    /// <returns>«$ docker compose» seguido del verbo.</returns>
+    private static string Anuncio(string verbo) => $"$ docker compose {verbo}";
 
     /// <summary>Traduce lo que devolvió el servidor en lo que se le muestra al usuario.</summary>
-    public static ResultadoDeCompose Interpretar(bool ok, string salida, string error)
+    /// <param name="accion">La acción que se ejecutó, para saber qué pasos esperar.</param>
+    /// <param name="ok">Si el guion terminó bien.</param>
+    /// <param name="salida">La salida estándar, que trae la de compose.</param>
+    /// <param name="error">La salida de error, o el motivo de un corte.</param>
+    /// <returns>El desenlace con el texto y cómo terminó cada paso.</returns>
+    public static ResultadoDeCompose Interpretar(
+        AccionDeCompose accion, bool ok, string salida, string error)
     {
         var texto = Juntar(salida, error);
 
@@ -203,22 +331,64 @@ public static class ComandosDeCompose
 
             return new ResultadoDeCompose(
                 DesenlaceDeCompose.NoSeEjecuto,
-                $"«{ruta}» ya no existe en el servidor: el proyecto se levantó con ese archivo o "
-                + "directorio y lo movieron o lo borraron. No se ejecutó nada.");
+                $"«{ruta}» no está en este servidor. El proyecto figura levantado con ese archivo "
+                + "o directorio, pero puede que nunca haya estado acá: pasa con los stacks de "
+                + "Portainer, con los levantados desde otra máquina con docker context y con las "
+                + "rutas relativas a otro directorio. También puede que lo hayan movido o borrado. "
+                + "No se ejecutó nada.");
         }
+
+        var empezaron = PasosQueEmpezaron(accion, salida);
+        var pasos = DescribirPasos(accion, empezaron, ok);
 
         if (ok)
         {
             return new ResultadoDeCompose(
                 DesenlaceDeCompose.Listo,
-                texto.Length == 0 ? "Compose terminó sin decir nada." : texto);
+                texto.Length == 0 ? "Compose terminó sin decir nada." : texto,
+                pasos);
+        }
+
+        if (empezaron == 0)
+        {
+            return new ResultadoDeCompose(
+                DesenlaceDeCompose.NoSeEjecuto,
+                "No llegó a empezar ningún paso de compose."
+                + (texto.Length == 0 ? string.Empty : $"\n\n{texto}"));
         }
 
         return new ResultadoDeCompose(
             DesenlaceDeCompose.Fallo,
-            texto.Length == 0 ? "Compose terminó con error y no dijo por qué." : texto);
+            texto.Length == 0 ? "Compose terminó con error y no dijo por qué." : texto,
+            pasos);
     }
 
+    /// <summary>Una línea con el final de cada paso: el último que empezó es el que decide, los anteriores terminaron bien y los demás no corrieron.</summary>
+    /// <param name="accion">La acción que se ejecutó.</param>
+    /// <param name="empezaron">Cuántos pasos llegaron a empezar.</param>
+    /// <param name="ok">Si el guion terminó bien.</param>
+    /// <returns>Como «pull: listo · up -d: falló»; vacío si no empezó ninguno.</returns>
+    private static string DescribirPasos(AccionDeCompose accion, int empezaron, bool ok)
+    {
+        if (empezaron == 0)
+        {
+            return string.Empty;
+        }
+
+        return string.Join(" · ", Verbos(accion).Select((verbo, i) =>
+        {
+            var final = i < empezaron - 1 || (i == empezaron - 1 && ok) ? "listo"
+                : i == empezaron - 1 ? "falló"
+                : "no se ejecutó";
+
+            return $"{verbo}: {final}";
+        }));
+    }
+
+    /// <summary>Junta la salida y la de error en un solo texto, separadas por una línea en blanco.</summary>
+    /// <param name="salida">La salida estándar.</param>
+    /// <param name="error">La salida de error.</param>
+    /// <returns>El texto, sin líneas en blanco al principio ni al final.</returns>
     private static string Juntar(string salida, string error)
     {
         var s = (salida ?? string.Empty).ReplaceLineEndings("\n").TrimEnd();
@@ -231,4 +401,31 @@ public static class ComandosDeCompose
 
         return s.Length == 0 ? e : $"{s.Trim('\n')}\n\n{e}";
     }
+}
+
+/// <summary>Los proyectos compose con una acción en curso, por servidor: dos acciones a la vez sobre el mismo proyecto chocan.</summary>
+public static class AccionesDeComposeEnCurso
+{
+    private static readonly ConcurrentDictionary<(string Servidor, string Proyecto), string> EnCurso = new();
+
+    /// <summary>Marca el proyecto como ocupado, si no lo estaba.</summary>
+    /// <param name="servidor">El servidor, como lo nombra la conexión.</param>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    /// <param name="verbo">Lo que se está ejecutando, para avisarle a quien intente otra.</param>
+    /// <returns>Si quedó marcado; false si ya había una acción en curso.</returns>
+    public static bool Tomar(string servidor, string proyecto, string verbo) =>
+        EnCurso.TryAdd((servidor, proyecto), verbo);
+
+    /// <summary>Libera el proyecto al terminar la acción.</summary>
+    /// <param name="servidor">El servidor, como lo nombra la conexión.</param>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    public static void Soltar(string servidor, string proyecto) =>
+        EnCurso.TryRemove((servidor, proyecto), out _);
+
+    /// <summary>Qué se está ejecutando sobre el proyecto.</summary>
+    /// <param name="servidor">El servidor, como lo nombra la conexión.</param>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    /// <returns>El verbo en curso, o null si no hay ninguno.</returns>
+    public static string? Que(string servidor, string proyecto) =>
+        EnCurso.TryGetValue((servidor, proyecto), out var verbo) ? verbo : null;
 }

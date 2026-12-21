@@ -212,6 +212,9 @@ public sealed class PlatformInventory
             Estado("supervisord"));
     }
 
+    /// <summary>Todos los contenedores del servidor, corriendo o no, con sus etiquetas de compose.</summary>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>Los contenedores, o el error traducido de Docker.</returns>
     public async Task<InventoryResult<IReadOnlyList<ContainerInfo>>> GetContainersAsync(
         CancellationToken ct = default)
     {
@@ -248,6 +251,8 @@ public sealed class PlatformInventory
     }
 
     /// <summary>Proyectos compose con sus servicios ya relacionados con los contenedores.</summary>
+    /// <param name="contenedores">Los contenedores leídos, para relacionarlos con los servicios.</param>
+    /// <param name="ct">Cancela la lectura.</param>
     /// <param name="incluirServicios">Apagado: se midió que traerlos agrega unos 870 ms al panel de Docker.</param>
     public async Task<InventoryResult<IReadOnlyList<ComposeProject>>> GetComposeProjectsAsync(
         IReadOnlyList<ContainerInfo> contenedores,
@@ -265,7 +270,7 @@ public sealed class PlatformInventory
         var declarados = ComposeParser.ParseProjects(salida);
 
         var servicios = incluirServicios
-            ? await LeerServiciosAsync(declarados, ct).ConfigureAwait(false)
+            ? await LeerServiciosAsync(declarados, contenedores, ct).ConfigureAwait(false)
             : new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
 
         var proyectos = declarados
@@ -282,9 +287,16 @@ public sealed class PlatformInventory
         return InventoryResult<IReadOnlyList<ComposeProject>>.Ok(proyectos);
     }
 
+    /// <summary>Los servicios que declara cada proyecto, con los mismos archivos, directorio y archivos de entorno con que se levantó.</summary>
+    /// <param name="proyectos">Lo que informó <c>docker compose ls</c>.</param>
+    /// <param name="contenedores">Los contenedores, de cuyas etiquetas salen el directorio y los archivos de entorno.</param>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>Los servicios por proyecto; falta el proyecto cuyo compose no se pudo leer.</returns>
     // Con nueve proyectos eran nueve idas y vueltas de unos 97 ms; el exit 0 final evita que un compose faltante descarte todo.
     private async Task<Dictionary<string, IReadOnlyList<string>>> LeerServiciosAsync(
-        IReadOnlyList<(string Name, string FilePath, string Status)> proyectos, CancellationToken ct)
+        IReadOnlyList<(string Name, string FilePath, string Status)> proyectos,
+        IReadOnlyList<ContainerInfo> contenedores,
+        CancellationToken ct)
     {
         var conArchivo = proyectos
             .Where(p => !string.IsNullOrEmpty(p.FilePath))
@@ -299,10 +311,10 @@ public sealed class PlatformInventory
 
         var partes = conArchivo.Select(p =>
         {
-            var primero = p.FilePath.Split(',').First().Trim();
+            var destino = DestinoDeCompose.Resolver(
+                p.Name, [new ComposeProject(p.Name, p.FilePath, [], p.Status)], contenedores);
 
-            // Una ruta con comilla simple rompería el entrecomillado y se llevaría puestos a los demás proyectos.
-            return $"docker compose -f {EntreComillas(primero)} config --services 2>/dev/null";
+            return $"{ComandosDeCompose.Prefijo(destino)} config --services 2>/dev/null";
         });
 
         // La marca va entre comillas simples: un # al principio de una palabra abre un comentario de shell y todo esto va en una línea.

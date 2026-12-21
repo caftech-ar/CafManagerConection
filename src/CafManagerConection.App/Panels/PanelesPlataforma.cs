@@ -121,6 +121,8 @@ public sealed class DockerPanel : PanelInventario
     private string? ProyectoElegido =>
         Tabla.SelectedItem is Fila { Proyecto.Length: > 0 } f ? f.Proyecto : null;
 
+    /// <summary>El menú contextual de la fila elegida: acciones del contenedor y de su proyecto compose.</summary>
+    /// <returns>El menú, o null si la fila no ofrece nada.</returns>
     private ContextMenu? MenuDeContenedor()
     {
         var proyecto = ProyectoElegido;
@@ -166,34 +168,60 @@ public sealed class DockerPanel : PanelInventario
         return menu;
     }
 
-    /// <summary>Las acciones de compose sobre el proyecto entero.</summary>
-    // El pull va sin confirmación: baja imágenes y no toca lo que está corriendo. El up -d sí
-    // la pide, porque recrea los contenedores cuya imagen cambió.
+    /// <summary>Agrega las acciones de compose sobre el proyecto entero; si no se pueden ejecutar, quedan deshabilitadas y se dice por qué.</summary>
+    /// <param name="menu">El menú al que se agregan.</param>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    /// <returns>El mismo menú.</returns>
     private ContextMenu MenuDeProyecto(ContextMenu menu, string proyecto)
     {
         var texto = (Brush)FindResource("Texto");
+        var problema = AccionesDeComposeEnCurso.Que(_servidor, proyecto) is { } enCurso
+            ? YaEnCurso(proyecto, enCurso)
+            : ComandosDeCompose.Validar(DestinoDeCompose.Resolver(proyecto, _proyectos, _contenedores));
 
-        menu.Items.Add(MenuIconos.Item(
-            $"docker compose pull  ·  {proyecto}",
-            () => _ = EjecutarComposeAsync(AccionDeCompose.Pull, proyecto),
-            icono: IconosDeLaInterfaz.Bajar,
-            color: texto));
+        void Item(string encabezado, AccionDeCompose accion, string icono, Brush color)
+        {
+            var item = MenuIconos.Item(
+                encabezado, () => _ = EjecutarComposeAsync(accion, proyecto), icono: icono, color: color);
 
-        menu.Items.Add(MenuIconos.Item(
-            $"docker compose up -d  ·  {proyecto}…",
-            () => _ = EjecutarComposeAsync(AccionDeCompose.Up, proyecto),
-            icono: IconosDeLaInterfaz.Levantar,
-            color: (Brush)FindResource("EstadoConectado")));
+            item.IsEnabled = problema is null;
+            menu.Items.Add(item);
+        }
 
-        menu.Items.Add(MenuIconos.Item(
-            $"Pull + up -d  ·  {proyecto}…",
-            () => _ = EjecutarComposeAsync(AccionDeCompose.PullYUp, proyecto),
-            icono: IconosDeLaInterfaz.Refrescar,
-            color: texto));
+        Item($"docker compose pull  ·  {proyecto}", AccionDeCompose.Pull,
+            IconosDeLaInterfaz.Bajar, texto);
+        Item($"docker compose up -d  ·  {proyecto}…", AccionDeCompose.Up,
+            IconosDeLaInterfaz.Levantar, (Brush)FindResource("EstadoConectado"));
+        Item($"Pull + up -d  ·  {proyecto}…", AccionDeCompose.PullYUp,
+            IconosDeLaInterfaz.Refrescar, texto);
+
+        if (problema is not null)
+        {
+            var aviso = MenuIconos.Item(
+                string.Empty,
+                () => { },
+                icono: IconosDeLaInterfaz.Alerta,
+                color: (Brush)FindResource("TextoTenue"));
+
+            aviso.Header = new TextBlock { Text = problema, TextWrapping = TextWrapping.Wrap, MaxWidth = 380 };
+            aviso.IsEnabled = false;
+            menu.Items.Add(aviso);
+        }
 
         return menu;
     }
 
+    /// <summary>El aviso de que el proyecto ya tiene una acción de compose en curso.</summary>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    /// <param name="verbo">Lo que se está ejecutando.</param>
+    /// <returns>El texto para el usuario.</returns>
+    private string YaEnCurso(string proyecto, string verbo) =>
+        $"Ya hay un docker compose {verbo} en curso sobre «{proyecto}» en {_servidor}: "
+        + "hay que esperar a que termine.";
+
+    /// <summary>Ejecuta una acción de compose sobre el proyecto, con confirmación si arranca o recrea contenedores, mostrando la salida mientras llega.</summary>
+    /// <param name="accion">Qué se ejecuta.</param>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
     private async Task EjecutarComposeAsync(AccionDeCompose accion, string proyecto)
     {
         if (Window.GetWindow(this) is not { } ventana)
@@ -202,36 +230,143 @@ public sealed class DockerPanel : PanelInventario
         }
 
         var verbo = ComandosDeCompose.Verbo(accion);
-        var destino = DestinoDeCompose.Resolver(proyecto, _proyectos, _contenedores);
 
-        // Se revisa antes de preguntar: no tiene sentido confirmar algo que no se va a poder hacer.
-        if (ComandosDeCompose.Validar(destino) is { } problema)
+        if (AccionesDeComposeEnCurso.Que(_servidor, proyecto) is { } enCurso)
         {
-            Dialogos.Advertir(ventana, $"No se puede ejecutar {verbo}", problema);
+            Dialogos.Advertir(ventana, $"No se puede ejecutar {verbo}", YaEnCurso(proyecto, enCurso));
             return;
         }
 
-        if (accion != AccionDeCompose.Pull)
+        if (await DestinoAlDiaAsync(ventana, proyecto, verbo).ConfigureAwait(true) is not { } destino)
         {
-            var directorio = destino.Directorio is { } dir
-                ? $"{Environment.NewLine}Directorio: {dir}"
-                : string.Empty;
-
-            var confirmado = Dialogos.Confirmar(
-                ventana,
-                $"¿docker compose {verbo}?",
-                $"Se va a ejecutar docker compose {verbo} sobre el proyecto «{proyecto}» en "
-                + $"{_servidor}. Los contenedores cuya imagen o definición cambió se recrean "
-                + "y quedan unos segundos sin servicio."
-                + $"{Environment.NewLine}{Environment.NewLine}"
-                + $"Archivos: {string.Join(", ", destino.Archivos)}{directorio}",
-                accion == AccionDeCompose.Up ? "Levantar" : "Actualizar y levantar");
-
-            if (!confirmado)
-            {
-                return;
-            }
+            return;
         }
+
+        if (accion != AccionDeCompose.Pull && !ConfirmarCompose(ventana, accion, destino))
+        {
+            return;
+        }
+
+        if (!AccionesDeComposeEnCurso.Tomar(_servidor, proyecto, verbo))
+        {
+            Dialogos.Advertir(
+                ventana,
+                $"No se puede ejecutar {verbo}",
+                YaEnCurso(proyecto, AccionesDeComposeEnCurso.Que(_servidor, proyecto) ?? verbo));
+            return;
+        }
+
+        try
+        {
+            await CorrerComposeAsync(ventana, accion, destino).ConfigureAwait(true);
+        }
+        finally
+        {
+            AccionesDeComposeEnCurso.Soltar(_servidor, proyecto);
+        }
+    }
+
+    /// <summary>Vuelve a leer cómo se levantó el proyecto y devuelve el destino si se puede ejecutar; si no, avisa por qué.</summary>
+    /// <param name="ventana">Sobre qué ventana avisar.</param>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    /// <param name="verbo">Lo que se quiere ejecutar, para el aviso.</param>
+    /// <returns>El destino, o null si no se puede ejecutar.</returns>
+    private async Task<DestinoDeCompose?> DestinoAlDiaAsync(Window ventana, string proyecto, string verbo)
+    {
+        InventoryResult<DestinoDeCompose> leido;
+
+        using (Trabajando($"Leyendo cómo se levantó «{proyecto}»…"))
+        {
+            leido = await _control.ResolverDestinoAsync(proyecto, _proyectos).ConfigureAwait(true);
+        }
+
+        var problema = leido.Success
+            ? ComandosDeCompose.Validar(leido.Value!)
+            : leido.Error ?? $"Docker no contestó al leer las etiquetas de «{proyecto}».";
+
+        if (problema is null)
+        {
+            return leido.Value;
+        }
+
+        Dialogos.Advertir(ventana, $"No se puede ejecutar {verbo}", problema);
+        return null;
+    }
+
+    /// <summary>Pregunta antes de un <c>up -d</c>, diciendo qué servicios arranca y con qué archivos.</summary>
+    /// <param name="ventana">Sobre qué ventana preguntar.</param>
+    /// <param name="accion">Up o pull + up.</param>
+    /// <param name="destino">El proyecto, ya validado.</param>
+    /// <returns>Si se confirmó.</returns>
+    private bool ConfirmarCompose(Window ventana, AccionDeCompose accion, DestinoDeCompose destino)
+    {
+        var verbo = ComandosDeCompose.Verbo(accion);
+        var n = Environment.NewLine;
+
+        var detalle = new System.Text.StringBuilder()
+            .Append($"Se va a ejecutar docker compose {verbo} sobre el proyecto «{destino.Proyecto}» ")
+            .Append($"en {_servidor}. Los contenedores cuya imagen o definición cambió se recrean ")
+            .Append("y quedan unos segundos sin servicio.");
+
+        if (ServiciosQueArrancan(destino.Proyecto, _contenedores, _proyectos) is { Count: > 0 } arrancan)
+        {
+            detalle.Append($"{n}{n}También arrancan los que hoy están detenidos o sin levantar: ")
+                .Append(string.Join(", ", arrancan)).Append('.');
+        }
+
+        detalle.Append($"{n}{n}Archivos: {string.Join(", ", destino.Archivos)}");
+
+        if (destino.Directorio is { } directorio)
+        {
+            detalle.Append($"{n}Directorio: {directorio}");
+        }
+
+        if (destino.ArchivosDeEntorno is { Count: > 0 } entorno)
+        {
+            detalle.Append($"{n}Archivos de entorno: {string.Join(", ", entorno)}");
+        }
+
+        detalle.Append($"{n}{n}No se pasa ningún --profile: los servicios que sólo se levantan con uno quedan afuera.");
+
+        return Dialogos.Confirmar(
+            ventana,
+            $"¿docker compose {verbo}?",
+            detalle.ToString(),
+            accion == AccionDeCompose.Up ? "Levantar" : "Actualizar y levantar");
+    }
+
+    /// <summary>Los servicios del proyecto que un <c>up -d</c> va a arrancar: los de contenedores detenidos y los que nunca tuvieron uno.</summary>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    /// <param name="todos">Los contenedores leídos.</param>
+    /// <param name="proyectos">Los proyectos de <c>docker compose ls</c>, con sus servicios.</param>
+    /// <returns>Los nombres de servicio, ordenados y sin repetir.</returns>
+    public static IReadOnlyList<string> ServiciosQueArrancan(
+        string proyecto, IReadOnlyList<ContainerInfo> todos, IReadOnlyList<ComposeProject> proyectos)
+    {
+        if (Agrupar(todos, proyectos).FirstOrDefault(g => g.Nombre == proyecto) is not { } grupo)
+        {
+            return [];
+        }
+
+        return grupo.Contenedores
+            .Where(c => !c.IsRunning)
+            .Select(c => c.ComposeService ?? c.Name)
+            .Concat(grupo.ServiciosSinContenedor)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>Corre la acción con la salida a la vista y la opción de cancelar, deja el resultado en el mismo visor y refresca la tabla, salvo que la pestaña se haya cerrado mientras corría.</summary>
+    /// <param name="ventana">La ventana dueña del visor.</param>
+    /// <param name="accion">Qué se ejecuta.</param>
+    /// <param name="destino">El proyecto, ya validado y confirmado.</param>
+    private async Task CorrerComposeAsync(Window ventana, AccionDeCompose accion, DestinoDeCompose destino)
+    {
+        var titulo = $"docker compose {ComandosDeCompose.Verbo(accion)} · {destino.Proyecto} · {_servidor}";
+
+        using var cancelar = new CancellationTokenSource();
+        var visor = TextViewerWindow.AbrirEnVivo(ventana, $"{titulo} · en curso", cancelar.Cancel);
 
         var queHace = accion switch
         {
@@ -241,7 +376,7 @@ public sealed class DockerPanel : PanelInventario
         };
 
         var reloj = System.Diagnostics.Stopwatch.StartNew();
-        string Contado() => $"{queHace} «{proyecto}»… {reloj.Elapsed:m\\:ss}";
+        string Contado() => $"{queHace} «{destino.Proyecto}»… {reloj.Elapsed:m\\:ss}";
 
         ResultadoDeCompose r;
 
@@ -258,7 +393,9 @@ public sealed class DockerPanel : PanelInventario
 
             try
             {
-                r = await _control.EjecutarComposeAsync(accion, destino).ConfigureAwait(true);
+                r = await _control
+                    .EjecutarComposeAsync(accion, destino, visor.Agregar, cancelar.Token)
+                    .ConfigureAwait(true);
             }
             finally
             {
@@ -268,21 +405,52 @@ public sealed class DockerPanel : PanelInventario
 
         if (r.Desenlace == DesenlaceDeCompose.NoSeEjecuto)
         {
-            Dialogos.Advertir(ventana, $"No se ejecutó {verbo}", r.Texto);
+            visor.Terminar($"{titulo} · no se ejecutó", r.Texto);
+            visor.Close();
+            Dialogos.Advertir(
+                ventana,
+                $"No se ejecutó {ComandosDeCompose.Verbo(accion)}",
+                r.Texto + OrigenDeLosArchivos(destino.Proyecto));
             return;
         }
 
-        // El refresco arranca antes de mostrar la salida: al cerrarla, la tabla ya está al día.
-        var refresco = RefrescarAsync();
+        var pasos = accion == AccionDeCompose.PullYUp && r.Pasos.Length > 0 ? $" · {r.Pasos}" : string.Empty;
 
-        TextViewerWindow.MostrarSalida(
-            ventana,
-            r.Exito
-                ? $"docker compose {verbo} · {proyecto} · terminó bien"
-                : $"docker compose {verbo} · {proyecto} · terminó con error",
-            r.Texto);
+        visor.Terminar(
+            $"{titulo} · {(r.Exito ? "terminó bien" : "terminó con error")}{pasos}", r.Texto);
 
-        await refresco.ConfigureAwait(true);
+        try
+        {
+            await RefrescarAsync().ConfigureAwait(true);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    /// <summary>Los archivos y el directorio del proyecto tal como los informa el servidor, antes de completar las rutas.</summary>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    /// <returns>El texto, precedido de una línea en blanco, o vacío si el servidor no informa nada.</returns>
+    private string OrigenDeLosArchivos(string proyecto)
+    {
+        var lineas = new List<string>();
+
+        if (_proyectos.FirstOrDefault(p => p.Name == proyecto) is { FilePath.Length: > 0 } listado)
+        {
+            lineas.Add($"docker compose ls: {listado.FilePath}");
+        }
+
+        if (_contenedores.FirstOrDefault(c => c.ComposeProject == proyecto
+                && (c.ComposeConfigFiles ?? c.ComposeWorkingDir) is not null) is { } contenedor)
+        {
+            lineas.Add($"config_files de {contenedor.Name}: {contenedor.ComposeConfigFiles ?? "—"}");
+            lineas.Add($"working_dir de {contenedor.Name}: {contenedor.ComposeWorkingDir ?? "—"}");
+        }
+
+        return lineas.Count == 0
+            ? string.Empty
+            : $"{Environment.NewLine}{Environment.NewLine}Lo que informa el servidor:{Environment.NewLine}"
+              + string.Join(Environment.NewLine, lineas);
     }
 
     private void AbrirFicha()
@@ -450,6 +618,8 @@ public sealed class DockerPanel : PanelInventario
     private int _generacion;
 
     // docker ps contesta en unos 100 ms, el paso de compose suma otros 870 ms y stats dos segundos y medio más.
+    /// <summary>Vuelve a leer contenedores, proyectos compose y consumo, y repinta la tabla a medida que llega cada parte.</summary>
+    /// <returns>La tarea del refresco.</returns>
     public override async Task RefrescarAsync()
     {
         var mia = ++_generacion;
@@ -508,9 +678,8 @@ public sealed class DockerPanel : PanelInventario
             : new Dictionary<string, ContainerUsage>(StringComparer.Ordinal));
 
         MostrarResumen(uso.Success
-            ? $"{Detalle(todos, agrupados.Count)} · sólo lectura"
-            : $"{Detalle(todos, agrupados.Count)} · sin datos de consumo: {uso.Error}"
-              + " · sólo lectura");
+            ? Detalle(todos, agrupados.Count)
+            : $"{Detalle(todos, agrupados.Count)} · sin datos de consumo: {uso.Error}");
     }
 
     private void Pintar(

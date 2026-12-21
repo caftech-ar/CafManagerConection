@@ -14,6 +14,35 @@ public interface IEjecutorConPrivilegios : IEjecutorRemoto
 {
     Task<(bool Success, string Output, string Error)> RunWithSudoAsync(
         string command, int timeoutSeconds, CancellationToken ct = default);
+
+    /// <summary>Ejecuta un comando largo con el mismo reintento que <see cref="RunWithSudoAsync"/> y entrega cada línea de la salida.</summary>
+    /// <param name="command">El guion a ejecutar.</param>
+    /// <param name="timeoutSeconds">Tiempo límite de cada intento.</param>
+    /// <param name="alRecibir">Recibe cada línea de la salida de cada intento, desde otro hilo.</param>
+    /// <param name="escalarSi">Recibe la salida del intento sin privilegios y decide si se reintenta con sudo; null reintenta siempre que falte permiso. Esta versión lo ignora.</param>
+    /// <param name="ct">Cancela la ejecución.</param>
+    /// <returns>El resultado del último intento; si se cortó, la salida que alcanzó a llegar.</returns>
+    /// <remarks>Esta versión espera a que el comando termine y entrega las líneas al final; quien tenga un canal propio las entrega a medida que llegan.</remarks>
+    async Task<(bool Success, string Output, string Error)> EjecutarEnVivoAsync(
+        string command,
+        int timeoutSeconds,
+        Action<string> alRecibir,
+        Func<string, bool>? escalarSi = null,
+        CancellationToken ct = default)
+    {
+        var r = await RunWithSudoAsync(command, timeoutSeconds, ct).ConfigureAwait(false);
+        var salida = (r.Output ?? string.Empty).ReplaceLineEndings("\n").TrimEnd('\n');
+
+        if (salida.Length > 0)
+        {
+            foreach (var linea in salida.Split('\n'))
+            {
+                alRecibir(linea);
+            }
+        }
+
+        return r;
+    }
 }
 
 /// <summary>Canal propio para comandos que no terminan y van entregando líneas, como <c>docker logs -f</c> o <c>tail -F</c>.</summary>

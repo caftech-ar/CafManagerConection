@@ -8,6 +8,9 @@ public static class DockerPsParser
 {
     public const string Format = "{{json .}}";
 
+    /// <summary>Los contenedores de la salida de <c>docker ps</c> con formato JSON.</summary>
+    /// <param name="salida">Una línea JSON por contenedor; las que no se entienden se descartan.</param>
+    /// <returns>Los contenedores en el orden de la salida.</returns>
     public static IReadOnlyList<ContainerInfo> Parse(string salida)
     {
         var resultado = new List<ContainerInfo>();
@@ -49,7 +52,8 @@ public static class DockerPsParser
                     etiquetas.Proyecto,
                     etiquetas.Servicio,
                     etiquetas.Directorio,
-                    etiquetas.Archivos));
+                    etiquetas.Archivos,
+                    etiquetas.ArchivosDeEntorno));
             }
             catch (JsonException)
             {
@@ -71,7 +75,9 @@ public static class DockerPsParser
         return (e.Proyecto, e.Servicio);
     }
 
-    /// <summary>Todas las etiquetas de compose que sirven para volver a ejecutarlo: proyecto, servicio, directorio y archivos.</summary>
+    /// <summary>Todas las etiquetas de compose que sirven para volver a ejecutarlo: proyecto, servicio, directorio, archivos y archivos de entorno.</summary>
+    /// <param name="etiquetas">La columna Labels de <c>docker ps</c>.</param>
+    /// <returns>Las etiquetas encontradas; las que faltan o vienen vacías quedan en null.</returns>
     // docker ps junta las etiquetas con comas sin escaparlas, y config_files lleva comas propias
     // cuando el proyecto se levantó con varios -f: un tramo sin «=» es la continuación del valor
     // anterior y no una etiqueta rota.
@@ -110,7 +116,8 @@ public static class DockerPsParser
             Valor("com.docker.compose.project"),
             Valor("com.docker.compose.service"),
             Valor("com.docker.compose.project.working_dir"),
-            Valor("com.docker.compose.project.config_files"));
+            Valor("com.docker.compose.project.config_files"),
+            Valor("com.docker.compose.project.environment_file"));
     }
 
     // Docker lista IPv4 e IPv6 por separado (0.0.0.0:80->80/tcp y :::80->80/tcp); sin la flecha el puerto no sale de la red de Docker.

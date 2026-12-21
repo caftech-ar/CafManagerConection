@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using CafManagerConection.UseCases.Abstractions;
 
@@ -73,6 +74,11 @@ public sealed class ControlDeDocker
     public static bool EsNombreValido(string? nombre) =>
         nombre is not null && NombreValido.IsMatch(nombre);
 
+    /// <summary>Inicia, detiene o reinicia un contenedor.</summary>
+    /// <param name="accion">Qué hacer.</param>
+    /// <param name="contenedor">El nombre; uno que no parezca un nombre no se envía.</param>
+    /// <param name="ct">Cancela la acción.</param>
+    /// <returns>El resultado, con lo que dijo Docker si falló.</returns>
     public async Task<InventoryResult<string>> EjecutarAsync(
         AccionDeContenedor accion, string contenedor, CancellationToken ct = default)
     {
@@ -109,10 +115,17 @@ public sealed class ControlDeDocker
                 : texto.Trim());
     }
 
-    /// <summary>Ejecuta <c>docker compose pull</c>, <c>up -d</c> o las dos sobre un proyecto, y devuelve la salida entera.</summary>
-    /// <remarks>Si falta el archivo compose o el directorio del proyecto no se ejecuta nada y se dice cuál falta.</remarks>
+    /// <summary>Ejecuta <c>docker compose pull</c>, <c>up -d</c> o las dos sobre un proyecto, entregando la salida mientras llega.</summary>
+    /// <param name="accion">Qué pasos se ejecutan.</param>
+    /// <param name="destino">El proyecto, como lo devuelve <see cref="ResolverDestinoAsync"/>.</param>
+    /// <param name="alRecibir">Recibe cada línea de la salida, desde otro hilo; null si sólo interesa el final.</param>
+    /// <param name="ct">Cancela la ejecución; lo que compose ya hizo en el servidor queda hecho.</param>
+    /// <returns>El desenlace con la salida entera. Si falta el archivo compose o el directorio no se ejecuta nada y se dice cuál falta.</returns>
     public async Task<ResultadoDeCompose> EjecutarComposeAsync(
-        AccionDeCompose accion, DestinoDeCompose destino, CancellationToken ct = default)
+        AccionDeCompose accion,
+        DestinoDeCompose destino,
+        Action<string>? alRecibir = null,
+        CancellationToken ct = default)
     {
         if (ComandosDeCompose.Validar(destino) is { } problema)
         {
@@ -124,10 +137,103 @@ public sealed class ControlDeDocker
             _conexion, $"docker compose {ComandosDeCompose.Verbo(accion)}");
 
         var (ok, salida, error) = await _runner
-            .RunWithSudoAsync(ComandosDeCompose.Armar(accion, destino), _timeoutDeCompose, ct)
+            .EjecutarEnVivoAsync(
+                ComandosDeCompose.Armar(accion, destino),
+                _timeoutDeCompose,
+                alRecibir ?? (_ => { }),
+                escalarSi: s => ComandosDeCompose.PasosQueEmpezaron(accion, s) == 0,
+                ct)
             .ConfigureAwait(false);
 
-        return ComandosDeCompose.Interpretar(ok, salida, error);
+        return ComandosDeCompose.Interpretar(accion, ok, salida, error);
+    }
+
+    /// <summary>Arma el destino de compose con las etiquetas que tienen ahora los contenedores del proyecto, leídas con <c>docker inspect</c>.</summary>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    /// <param name="proyectos">Lo último que informó <c>docker compose ls</c>.</param>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>El destino, o el error si Docker no contestó.</returns>
+    public async Task<InventoryResult<DestinoDeCompose>> ResolverDestinoAsync(
+        string proyecto, IReadOnlyList<ComposeProject> proyectos, CancellationToken ct = default)
+    {
+        if (!EsNombreValido(proyecto))
+        {
+            return InventoryResult<DestinoDeCompose>.Ok(new DestinoDeCompose(proyecto, [], null));
+        }
+
+        var filtro = ShellPosix.EntreComillas($"label=com.docker.compose.project={proyecto}");
+
+        var guion = $"ids=$(docker ps -aq --filter {filtro})\n"
+                    + "if [ -n \"$ids\" ]; then docker inspect --format "
+                    + ShellPosix.EntreComillas(FormatoDeEtiquetas)
+                    + " $ids; fi";
+
+        var (ok, salida, error) = await _runner
+            .RunWithSudoAsync(guion, _timeout, ct).ConfigureAwait(false);
+
+        if (!ok)
+        {
+            return InventoryResult<DestinoDeCompose>.Fail(
+                string.IsNullOrWhiteSpace(error)
+                    ? $"Docker no contestó al leer las etiquetas de «{proyecto}»."
+                    : error.Trim());
+        }
+
+        return InventoryResult<DestinoDeCompose>.Ok(
+            DestinoDeCompose.Resolver(proyecto, proyectos, LeerEtiquetas(proyecto, salida)));
+    }
+
+    /// <summary>Una línea por contenedor con un arreglo JSON: id, nombre, working_dir, config_files y environment_file.</summary>
+    // Cada valor sale entero y escapado: en la columna Labels de docker ps un «,clave=valor»
+    // metido en otra etiqueta se confunde con una etiqueta propia.
+    private const string FormatoDeEtiquetas =
+        "[{{json .Id}},{{json .Name}}"
+        + ",{{json (index .Config.Labels \"com.docker.compose.project.working_dir\")}}"
+        + ",{{json (index .Config.Labels \"com.docker.compose.project.config_files\")}}"
+        + ",{{json (index .Config.Labels \"com.docker.compose.project.environment_file\")}}]";
+
+    /// <summary>Los contenedores del proyecto con sus etiquetas, desde la salida de <see cref="FormatoDeEtiquetas"/>.</summary>
+    /// <param name="proyecto">El proyecto al que pertenecen todos.</param>
+    /// <param name="salida">Una línea por contenedor; las que no son un arreglo de cinco textos se descartan.</param>
+    /// <returns>Los contenedores, sin imagen ni estado.</returns>
+    internal static IReadOnlyList<ContainerInfo> LeerEtiquetas(string proyecto, string salida)
+    {
+        var contenedores = new List<ContainerInfo>();
+
+        foreach (var linea in salida.ReplaceLineEndings("\n").Split('\n'))
+        {
+            string?[]? valores;
+
+            try
+            {
+                valores = JsonSerializer.Deserialize<string?[]>(linea.Trim());
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+
+            if (valores is not { Length: 5 } || string.IsNullOrEmpty(valores[0]))
+            {
+                continue;
+            }
+
+            string? Valor(int i) => string.IsNullOrEmpty(valores[i]) ? null : valores[i];
+
+            contenedores.Add(new ContainerInfo(
+                valores[0]!,
+                (valores[1] ?? string.Empty).TrimStart('/'),
+                string.Empty,
+                string.Empty,
+                string.Empty,
+                [],
+                proyecto,
+                ComposeWorkingDir: Valor(2),
+                ComposeConfigFiles: Valor(3),
+                ComposeEnvironmentFile: Valor(4)));
+        }
+
+        return contenedores;
     }
 
     // docker stats --no-stream va último: es el que tarda, y así lo demás ya está leído si corta el tiempo límite.

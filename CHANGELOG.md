@@ -6,8 +6,10 @@
 
 - **Docker: pull y up -d sobre cualquier proyecto compose**, desde el menú contextual del proyecto o
   de sus contenedores: *docker compose pull*, *docker compose up -d* y *Pull + up -d*. Usa los
-  archivos y el directorio con que se levantó el stack, confirma antes del `up -d`, avisa si el
-  compose ya no existe, muestra la salida completa al terminar y refresca el inventario.
+  archivos —todos, aunque el stack se haya levantado con varios `-f`—, el directorio y los archivos
+  de entorno con que se levantó; confirma antes del `up -d` diciendo qué servicios arranca, avisa si
+  el compose ya no existe o si los contenedores no coinciden, muestra la salida mientras llega en una
+  conexión propia, se puede cancelar y refresca el inventario.
 - **El mouse llega a las aplicaciones del servidor**: mc, htop, vim con `mouse=a` y tmux reciben
   clics, arrastre y rueda. Shift+arrastre sigue seleccionando.
 - **Modificadoras como xterm**: Ctrl+flechas salta de palabra, Shift/Ctrl/Alt viajan en flechas,
@@ -33,8 +35,6 @@
   los códigos Alt+0233 de Windows.
 - El subrayado y el tachado ya no se cortan en los espacios.
 - Con vim abierto, cambiar el historial en Preferencias se lo daba a la pantalla alternativa.
-- Las etiquetas de compose de un contenedor levantado con varios `-f` ya no pierden los archivos a
-  partir del segundo.
 
 ## 0.2.2
 

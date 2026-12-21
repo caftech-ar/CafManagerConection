@@ -19,7 +19,12 @@ public sealed class ControlDeSupervisor
     private readonly IAppLogger? _logger;
     private readonly Guid _conexion;
 
+    /// <summary>Control de los procesos de supervisord sobre un servidor.</summary>
+    /// <param name="runner">Ejecuta los comandos, con reintento por sudo.</param>
     /// <param name="supervisorctl">Ya resuelto, con su <c>-c</c> si hace falta; lo averigua la detección del inventario.</param>
+    /// <param name="timeoutSeconds">Tiempo límite de cada comando.</param>
+    /// <param name="logger">Registro de las acciones; null para no registrar.</param>
+    /// <param name="connectionId">La conexión a la que se atribuyen las acciones en el registro.</param>
     public ControlDeSupervisor(
         IEjecutorConPrivilegios runner,
         string supervisorctl,

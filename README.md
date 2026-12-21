@@ -105,11 +105,18 @@ archivos por SFTP, estado, túneles, Docker, nginx, supervisord, puertos a la es
 **Actualizar un stack compose.** Con clic derecho sobre la cabecera de un proyecto compose, o sobre
 cualquiera de sus contenedores, en el panel de Docker se ejecuta `docker compose pull`,
 `docker compose up -d` o las dos seguidas (el up sólo corre si el pull terminó bien). Se usan los
-mismos archivos y directorio con que se levantó el proyecto (`-p`, `-f` y `--project-directory`,
-tomados de `docker compose ls` y de las etiquetas de sus contenedores). El `up -d` pide
-confirmación; el pull no. Si el compose o el directorio ya no existen en el servidor no se ejecuta
-nada y se avisa cuál falta. Al terminar se ve la salida completa y el inventario se refresca. Escala
-con sudo como el resto de las acciones de Docker; tiempo límite de 15 minutos.
+mismos archivos, directorio y archivos de entorno con que se levantó el proyecto (`-p`, `-f`,
+`--project-directory` y `--env-file`, tomados de `docker compose ls` y de las etiquetas que tienen
+sus contenedores al momento de ejecutar); si los contenedores no coinciden entre sí, no se ejecuta
+nada y se muestra la diferencia. No se repite ningún `--profile`. El `up -d` pide confirmación y
+dice qué servicios detenidos o sin levantar va a arrancar; el pull no. Si el compose, el directorio
+o un archivo de entorno ya no existen en el servidor no se ejecuta nada y se avisa cuál falta.
+
+La salida se ve mientras llega, en una conexión propia que no frena al resto de la sesión, y se
+puede cancelar; al terminar el título dice cómo salió cada paso y el inventario se refresca. Sólo se
+reintenta con sudo si compose no llegó a empezar: un «permission denied» de un contenedor no repite
+el pull ni el up. El tiempo límite de 15 minutos es por intento. No se puede lanzar una segunda
+acción sobre el mismo proyecto del mismo servidor mientras corre la primera.
 
 **El terminal se comporta como xterm.** El servidor recibe `xterm-256color` y el emulador atiende lo
 que esa entrada de terminfo promete: modificadoras en flechas y teclas de función, Alt como Meta,

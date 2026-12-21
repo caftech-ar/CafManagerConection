@@ -30,27 +30,49 @@
         </Grid>
 
         <Border Grid.Row="1" Style="{StaticResource Tarjeta}" Padding="0">
-            <RichTextBox x:Name="_codigo"
+            <Grid>
+                <RichTextBox x:Name="_codigo"
+                             IsReadOnly="True"
+                             IsDocumentEnabled="True"
+                             BorderThickness="0"
+                             Background="Transparent"
+                             Padding="10"
+                             FontFamily="{StaticResource FuenteMono}"
+                             VerticalScrollBarVisibility="Auto"
+                             HorizontalScrollBarVisibility="Auto" />
+
+                <TextBox x:Name="_salida"
+                         Height="Auto"
+                         Visibility="Collapsed"
                          IsReadOnly="True"
-                         IsDocumentEnabled="True"
+                         IsReadOnlyCaretVisible="True"
+                         IsInactiveSelectionHighlightEnabled="True"
+                         AcceptsReturn="True"
+                         TextWrapping="NoWrap"
                          BorderThickness="0"
                          Background="Transparent"
+                         Foreground="{DynamicResource Texto}"
                          Padding="10"
                          FontFamily="{StaticResource FuenteMono}"
+                         FontSize="13"
                          VerticalScrollBarVisibility="Auto"
                          HorizontalScrollBarVisibility="Auto" />
+            </Grid>
         </Border>
 
         <StackPanel Grid.Row="2" Orientation="Horizontal"
                     HorizontalAlignment="Right" Margin="0,14,0,0">
-            <TextBlock Style="{StaticResource Tenue}"
+            <TextBlock x:Name="_nota" Style="{StaticResource Tenue}"
                        VerticalAlignment="Center" Margin="0,0,12,0"
                        Text="Texto estático: no se refresca solo." />
 
+            <Button x:Name="_cancelar" Content="Cancelar" Style="{StaticResource BotonSecundario}"
+                    Visibility="Collapsed" MinWidth="100" Margin="0,0,8,0" Click="AlCancelar" />
             <Button Content="Copiar todo" Style="{StaticResource BotonSecundario}"
                     MinWidth="110" Click="AlCopiar" />
             <Button Content="Cerrar" Style="{StaticResource BotonPrimario}"
-                    IsDefault="True" IsCancel="True" MinWidth="90" Margin="8,0,0,0" />
+                    IsDefault="True" IsCancel="True" MinWidth="90" Margin="8,0,0,0"
+                    Click="AlCerrar" />
         </StackPanel>
     </Grid>
 </Window>

@@ -96,4 +96,24 @@ public sealed class EscaladaASudoTests
 
         Assert.True(r.LooksLikePermissionDenied);
     }
+
+    [Fact]
+    public void Un_fallo_de_permiso_escala_si_nadie_pone_condicion() =>
+        Assert.True(SshCommandRunner.DebeEscalar(
+            new CommandResult(1, string.Empty, "permission denied: /srv/miapp"), null));
+
+    [Fact]
+    public void La_condicion_de_quien_pidio_el_comando_puede_impedir_la_escalada()
+    {
+        var r = new CommandResult(
+            1, "$ docker compose up -d\nexec /docker-entrypoint.sh: permission denied", string.Empty);
+
+        Assert.False(SshCommandRunner.DebeEscalar(r, salida => !salida.Contains("$ docker compose")));
+        Assert.True(SshCommandRunner.DebeEscalar(r, _ => true));
+    }
+
+    [Fact]
+    public void Un_comando_que_salio_bien_nunca_escala() =>
+        Assert.False(SshCommandRunner.DebeEscalar(
+            new CommandResult(0, "permission denied", string.Empty), _ => true));
 }

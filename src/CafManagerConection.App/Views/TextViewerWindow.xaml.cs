@@ -1,18 +1,31 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
 using System.Windows;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Threading;
+using CafManagerConection.App.Services;
 using CafManagerConection.Platform;
 
 namespace CafManagerConection.App.Views;
 
-/// <summary>Visor de sólo lectura para texto estático de un servidor, como la configuración efectiva de nginx. Un registro no se muestra acá: se sigue en vivo en <see cref="VisorDeRegistroWindow"/>.</summary>
+/// <summary>Visor de sólo lectura para texto de un servidor: la configuración efectiva de nginx o la salida de un comando, que puede ir llegando mientras corre. Un registro no se muestra acá: se sigue en vivo en <see cref="VisorDeRegistroWindow"/>.</summary>
 [SupportedOSPlatform("windows")]
 public partial class TextViewerWindow : Window
 {
+    private const int FrecuenciaDeVolcadoMs = 200;
+
     /// <summary>Texto original, tal como lo entregó el servidor. Es lo que se copia.</summary>
     private readonly string _original;
+
+    private readonly StringBuilder _pendiente = new();
+
+    private DispatcherTimer? _volcado;
+    private Action? _alCancelar;
+    private bool _enVivo;
+    private bool _enCurso;
 
     private TextViewerWindow(string titulo, string contenido, bool resaltarNginx = true)
     {
@@ -32,14 +45,15 @@ public partial class TextViewerWindow : Window
     }
 
     /// <summary>Sin resaltado: la salida de un comando no es configuración de nginx y colorearla como tal confunde.</summary>
-    private void MostrarTalCual() =>
-        _codigo.Document = new FlowDocument(
-            new Paragraph(new Run(_original)) { Margin = new Thickness(0) })
-        {
-            PageWidth = 4000,
-            FontFamily = _codigo.FontFamily,
-            FontSize = 13,
-        };
+    private void MostrarTalCual()
+    {
+        _salida.Text = _original;
+        _salida.Visibility = Visibility.Visible;
+        _codigo.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Si el texto está en la caja de salida y no en el documento resaltado.</summary>
+    private bool EsSalida => _salida.Visibility == Visibility.Visible;
 
     private void MostrarComoCodigo()
     {
@@ -90,9 +104,18 @@ public partial class TextViewerWindow : Window
         _ => null,
     };
 
+    /// <summary>Busca lo escrito y selecciona la primera coincidencia.</summary>
+    /// <param name="sender">El campo de búsqueda.</param>
+    /// <param name="e">El evento.</param>
     private void AlBuscar(object sender, RoutedEventArgs e)
     {
         var texto = _buscar.Text;
+
+        if (EsSalida)
+        {
+            BuscarEnLaSalida(texto);
+            return;
+        }
 
         if (texto.Length == 0)
         {
@@ -109,8 +132,8 @@ public partial class TextViewerWindow : Window
             return;
         }
 
-        var inicio = _codigo.Document.ContentStart.GetPositionAtOffset(i + 1, LogicalDirection.Forward);
-        var fin = inicio?.GetPositionAtOffset(texto.Length, LogicalDirection.Forward);
+        var inicio = PosicionDe(i);
+        var fin = PosicionDe(i + texto.Length);
 
         if (inicio is null || fin is null)
         {
@@ -123,11 +146,60 @@ public partial class TextViewerWindow : Window
         _resultado.Text = "1 coincidencia";
     }
 
+    /// <summary>Selecciona la primera coincidencia en la caja de salida sin quitarle el foco al campo de búsqueda.</summary>
+    /// <param name="texto">Lo buscado; vacío limpia la selección.</param>
+    private void BuscarEnLaSalida(string texto)
+    {
+        var i = texto.Length == 0 ? -1 : _salida.Text.IndexOf(texto, StringComparison.OrdinalIgnoreCase);
+
+        if (i < 0)
+        {
+            _salida.Select(0, 0);
+            _resultado.Text = texto.Length == 0 ? string.Empty : "sin coincidencias";
+            return;
+        }
+
+        _salida.Select(i, texto.Length);
+        _salida.ScrollToLine(_salida.GetLineIndexFromCharacterIndex(i));
+        _resultado.Text = "1 coincidencia";
+    }
+
+    /// <summary>La posición del documento que corresponde a un carácter del texto original.</summary>
+    /// <param name="indice">Índice en el texto original; el largo del texto da el final.</param>
+    /// <returns>La posición, o null si el índice queda fuera del documento.</returns>
+    private TextPointer? PosicionDe(int indice)
+    {
+        var puntero = _codigo.Document.ContentStart;
+        var restante = indice;
+
+        while (puntero is not null)
+        {
+            if (puntero.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
+            {
+                var largo = puntero.GetTextRunLength(LogicalDirection.Forward);
+
+                if (restante <= largo)
+                {
+                    return puntero.GetPositionAtOffset(restante, LogicalDirection.Forward);
+                }
+
+                restante -= largo;
+            }
+
+            puntero = puntero.GetNextContextPosition(LogicalDirection.Forward);
+        }
+
+        return null;
+    }
+
+    /// <summary>Copia el texto entero al portapapeles; si el portapapeles está tomado, no hace nada.</summary>
+    /// <param name="sender">El botón.</param>
+    /// <param name="e">El evento.</param>
     private void AlCopiar(object sender, RoutedEventArgs e)
     {
         try
         {
-            Clipboard.SetText(_original);
+            Clipboard.SetText(EsSalida ? _salida.Text : _original);
         }
         catch (COMException)
         {
@@ -135,16 +207,159 @@ public partial class TextViewerWindow : Window
     }
 
     /// <summary>Muestra un archivo de configuración con resaltado de sintaxis, en modal y sin seguir nada.</summary>
+    /// <param name="owner">La ventana dueña.</param>
+    /// <param name="titulo">El título.</param>
+    /// <param name="contenido">El texto de la configuración.</param>
     public static void Mostrar(Window owner, string titulo, string contenido) =>
         new TextViewerWindow(titulo, contenido) { Owner = owner }.ShowDialog();
 
     /// <summary>Muestra la salida de un comando tal como llegó, sin resaltado, y la deja al final.</summary>
+    /// <param name="owner">La ventana dueña.</param>
+    /// <param name="titulo">El título.</param>
+    /// <param name="salida">La salida entera.</param>
     public static void MostrarSalida(Window owner, string titulo, string salida)
     {
         var ventana = new TextViewerWindow(titulo, salida, resaltarNginx: false) { Owner = owner };
 
         // Lo que importa de un pull o un up es cómo terminó, y eso está abajo.
-        ventana.Loaded += (_, _) => ventana._codigo.ScrollToEnd();
+        ventana.Loaded += (_, _) => ventana._salida.ScrollToEnd();
         ventana.ShowDialog();
+    }
+
+    /// <summary>Abre el visor sin bloquear, para ir mostrando la salida de un comando mientras corre.</summary>
+    /// <param name="owner">La ventana dueña.</param>
+    /// <param name="titulo">El título mientras corre.</param>
+    /// <param name="alCancelar">Corta el comando: se llama al tocar Cancelar o al cerrar la ventana, después de confirmarlo.</param>
+    /// <returns>El visor abierto, para pasarle las líneas con <see cref="Agregar"/> y el final con <see cref="Terminar"/>.</returns>
+    public static TextViewerWindow AbrirEnVivo(Window owner, string titulo, Action alCancelar)
+    {
+        var ventana = new TextViewerWindow(titulo, string.Empty, resaltarNginx: false)
+        {
+            Owner = owner,
+            _alCancelar = alCancelar,
+            _enVivo = true,
+            _enCurso = true,
+        };
+
+        ventana._nota.Text = "En curso: la salida aparece a medida que llega.";
+        ventana._cancelar.Visibility = Visibility.Visible;
+        ventana._volcado = new DispatcherTimer(
+            TimeSpan.FromMilliseconds(FrecuenciaDeVolcadoMs),
+            DispatcherPriority.Background,
+            (_, _) => ventana.Volcar(),
+            ventana.Dispatcher);
+
+        ventana.Closing += ventana.AlCerrarse;
+        ventana.Closed += (_, _) => ventana._volcado.Stop();
+        ventana.Show();
+
+        return ventana;
+    }
+
+    /// <summary>Suma una línea a la salida en vivo; se puede llamar desde cualquier hilo.</summary>
+    /// <param name="linea">La línea, sin el salto final.</param>
+    public void Agregar(string linea)
+    {
+        lock (_pendiente)
+        {
+            _pendiente.Append(linea).Append('\n');
+        }
+    }
+
+    /// <summary>Deja el visor en vivo como texto fijo, con el título y el texto finales.</summary>
+    /// <param name="titulo">El título con cómo terminó.</param>
+    /// <param name="texto">La salida entera con el error o el motivo del corte; reemplaza lo que se fue mostrando.</param>
+    public void Terminar(string titulo, string texto)
+    {
+        _enCurso = false;
+        _volcado?.Stop();
+
+        lock (_pendiente)
+        {
+            _pendiente.Clear();
+        }
+
+        _salida.Text = texto;
+        Title = titulo;
+        _nota.Text = "Terminó: el texto ya no cambia.";
+        _cancelar.Visibility = Visibility.Collapsed;
+        _salida.ScrollToEnd();
+    }
+
+    /// <summary>Pasa a la caja lo que llegó desde el último volcado.</summary>
+    private void Volcar()
+    {
+        string texto;
+
+        lock (_pendiente)
+        {
+            if (_pendiente.Length == 0)
+            {
+                return;
+            }
+
+            texto = _pendiente.ToString();
+            _pendiente.Clear();
+        }
+
+        _salida.AppendText(texto);
+        _salida.ScrollToEnd();
+    }
+
+    /// <summary>Pregunta antes de cortar un comando que sigue corriendo.</summary>
+    /// <returns>Si se confirmó el corte.</returns>
+    private bool ConfirmarCorte() =>
+        Dialogos.Confirmar(
+            this,
+            "¿Cancelar?",
+            "Se corta la conexión con el servidor. Lo que el comando ya hizo queda hecho y no se "
+            + "puede asegurar en qué punto se detiene.",
+            "Cancelar el comando",
+            destructivo: true);
+
+    /// <summary>Corta el comando en curso, después de confirmarlo.</summary>
+    /// <param name="sender">El botón.</param>
+    /// <param name="e">El evento.</param>
+    private void AlCancelar(object sender, RoutedEventArgs e)
+    {
+        if (!_enCurso || !ConfirmarCorte())
+        {
+            return;
+        }
+
+        _cancelar.IsEnabled = false;
+        _nota.Text = "Cancelando…";
+        _alCancelar?.Invoke();
+    }
+
+    /// <summary>Cierra el visor en vivo; el modal lo cierra el propio botón, que cancela el diálogo.</summary>
+    /// <param name="sender">El botón.</param>
+    /// <param name="e">El evento.</param>
+    private void AlCerrar(object sender, RoutedEventArgs e)
+    {
+        if (_enVivo)
+        {
+            Close();
+        }
+    }
+
+    /// <summary>Si el comando sigue corriendo, pregunta antes de cerrar y lo corta; si no se confirma, la ventana queda abierta.</summary>
+    /// <param name="sender">La ventana.</param>
+    /// <param name="e">Permite cancelar el cierre.</param>
+    private void AlCerrarse(object? sender, CancelEventArgs e)
+    {
+        if (!_enCurso)
+        {
+            return;
+        }
+
+        if (!ConfirmarCorte())
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        _enCurso = false;
+        _alCancelar?.Invoke();
     }
 }

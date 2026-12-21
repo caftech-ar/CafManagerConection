@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\CafManagerConection.Ssh\CafManagerConection.Ssh.csproj" />
+    <ProjectReference Include="..\..\src\CafManagerConection.Platform\CafManagerConection.Platform.csproj" />
   </ItemGroup>
 
 </Project>

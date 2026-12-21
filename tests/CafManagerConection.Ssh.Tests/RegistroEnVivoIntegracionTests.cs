@@ -1,3 +1,4 @@
+using CafManagerConection.Platform;
 using CafManagerConection.Ssh;
 using Xunit;
 using CafManagerConection.UseCases.Abstractions;
@@ -86,6 +87,47 @@ public sealed class RegistroEnVivoIntegracionTests
             siguioVivo,
             "El proceso remoto siguió corriendo después de cerrar el canal: es exactamente la "
             + "fuga que este mecanismo tiene que evitar.");
+    }
+
+    [PruebaDeIntegracionSsh]
+    public async Task La_ejecucion_en_vivo_entrega_las_lineas_y_las_conserva_si_se_corta()
+    {
+        await using var runner = Runner();
+        var lineas = new List<string>();
+
+        var r = await runner.EjecutarEnVivoAsync(
+            "sh -c 'echo uno; echo dos; sleep 30'",
+            3,
+            linea => { lock (lineas) { lineas.Add(linea); } });
+
+        Assert.False(r.Success);
+        Assert.Contains("excedió", r.Error, StringComparison.Ordinal);
+        Assert.Equal("uno\ndos\n", r.Output);
+
+        lock (lineas)
+        {
+            Assert.Equal(["uno", "dos"], lineas);
+        }
+    }
+
+    [PruebaDeIntegracionSsh]
+    public async Task El_guion_de_compose_avisa_el_archivo_que_falta_sin_llegar_a_compose()
+    {
+        var falta = $"/tmp/cmc-no-existe-{Guid.NewGuid():N}/compose.yaml";
+        var destino = new DestinoDeCompose("cmcprueba", [falta], null);
+
+        await using var runner = Runner();
+
+        var r = await runner.EjecutarEnVivoAsync(
+            ComandosDeCompose.Armar(AccionDeCompose.PullYUp, destino), 30, _ => { });
+
+        Assert.Equal(66, r.ExitCode);
+
+        var resultado = ComandosDeCompose.Interpretar(
+            AccionDeCompose.PullYUp, r.Success, r.Output, r.Error);
+
+        Assert.Equal(DesenlaceDeCompose.NoSeEjecuto, resultado.Desenlace);
+        Assert.Contains(falta, resultado.Texto, StringComparison.Ordinal);
     }
 
     private static async Task<bool> SigueVivoAsync(SshCommandRunner runner, string marca)

@@ -192,37 +192,198 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
         }
     }
 
-    public async Task<CommandResult> RunWithSudoFallbackAsync(
-        string command, int timeoutSeconds, CancellationToken ct = default)
-    {
-        var primero = await RunAsync(command, timeoutSeconds, ct).ConfigureAwait(false);
+    /// <summary>Ejecuta un comando y, si falló por falta de permiso, lo repite con <c>sudo -n</c> y después con contraseña.</summary>
+    /// <param name="command">El comando.</param>
+    /// <param name="timeoutSeconds">Tiempo límite de cada intento.</param>
+    /// <param name="ct">Cancela la ejecución.</param>
+    /// <returns>El resultado del último intento. Nunca lanza.</returns>
+    public Task<CommandResult> RunWithSudoFallbackAsync(
+        string command, int timeoutSeconds, CancellationToken ct = default) =>
+        ConEscaladaAsync(
+            command,
+            c => RunAsync(c, timeoutSeconds, ct),
+            c => ConContrasenaAsync(c, timeoutSeconds, ct),
+            escalarSi: null);
 
-        if (primero.Success || !primero.LooksLikePermissionDenied)
+    /// <summary>Ejecuta un comando largo en una conexión SSH propia con keepalive, entrega cada línea de la salida mientras corre y escala como <see cref="RunWithSudoFallbackAsync"/>.</summary>
+    /// <param name="command">El comando.</param>
+    /// <param name="timeoutSeconds">Tiempo límite de cada intento.</param>
+    /// <param name="alRecibir">Recibe cada línea de la salida de cada intento, desde otro hilo.</param>
+    /// <param name="escalarSi">Recibe la salida del intento que falló por permiso y decide si se repite con sudo; null repite siempre.</param>
+    /// <param name="ct">Cancela la ejecución y corta la conexión.</param>
+    /// <returns>El resultado del último intento; si se cortó, con la salida que alcanzó a llegar. Nunca lanza.</returns>
+    public Task<CommandResult> EjecutarEnVivoAsync(
+        string command,
+        int timeoutSeconds,
+        Action<string> alRecibir,
+        Func<string, bool>? escalarSi = null,
+        CancellationToken ct = default) =>
+        ConEscaladaAsync(
+            command.ReplaceLineEndings("\n"),
+            c => UnIntentoEnVivoAsync(c, timeoutSeconds, alRecibir, ct),
+            async c =>
+            {
+                var r = await ConContrasenaAsync(c, timeoutSeconds, ct).ConfigureAwait(false);
+
+                foreach (var linea in Lineas(r?.Output))
+                {
+                    alRecibir(linea);
+                }
+
+                return r;
+            },
+            escalarSi);
+
+    /// <summary>Si un intento que falló se repite con sudo.</summary>
+    /// <param name="resultado">El intento sin privilegios.</param>
+    /// <param name="escalarSi">La condición de quien pidió el comando, sobre la salida; null no agrega ninguna.</param>
+    /// <returns>True si falló por permiso y la condición lo permite.</returns>
+    internal static bool DebeEscalar(CommandResult resultado, Func<string, bool>? escalarSi) =>
+        !resultado.Success
+        && resultado.LooksLikePermissionDenied
+        && (escalarSi?.Invoke(resultado.Output) ?? true);
+
+    /// <summary>El orden de la escalada: sin privilegios, con <c>sudo -n</c> y con contraseña.</summary>
+    /// <param name="command">El comando sin <c>sudo</c>.</param>
+    /// <param name="intento">Ejecuta una línea y devuelve su resultado.</param>
+    /// <param name="conContrasena">El reintento con contraseña; null si no quedaba nada por probar.</param>
+    /// <param name="escalarSi">Ver <see cref="DebeEscalar"/>.</param>
+    /// <returns>El resultado del último intento.</returns>
+    private async Task<CommandResult> ConEscaladaAsync(
+        string command,
+        Func<string, Task<CommandResult>> intento,
+        Func<string, Task<CommandResult?>> conContrasena,
+        Func<string, bool>? escalarSi)
+    {
+        var primero = await intento(command).ConfigureAwait(false);
+
+        if (!DebeEscalar(primero, escalarSi))
         {
             return primero;
         }
 
-        var sinPreguntar = await RunAsync($"sudo -n {Envuelto(command)}", timeoutSeconds, ct)
-            .ConfigureAwait(false);
+        var sinPreguntar = await intento($"sudo -n {Envuelto(command)}").ConfigureAwait(false);
 
         if (sinPreguntar.Success || !sinPreguntar.NeedsSudoPassword)
         {
             return sinPreguntar;
         }
 
-        var conContrasena = _ordenDelReintento is null
-            ? null
-            : await _ordenDelReintento.IntentarAsync(command, timeoutSeconds, ct)
-                .ConfigureAwait(false);
+        var conLaContrasena = await conContrasena(command).ConfigureAwait(false);
 
-        if (conContrasena is null)
+        if (conLaContrasena is null)
         {
             return sinPreguntar;
         }
 
-        return conContrasena.Success
-            ? conContrasena
-            : Anotado(VerboDeEscalada(command), TimeSpan.Zero, conContrasena, TipoDeTraza.Escalada);
+        return conLaContrasena.Success
+            ? conLaContrasena
+            : Anotado(VerboDeEscalada(command), TimeSpan.Zero, conLaContrasena, TipoDeTraza.Escalada);
+    }
+
+    /// <summary>El reintento con contraseña, en el canal compartido.</summary>
+    /// <param name="command">El comando sin <c>sudo</c>.</param>
+    /// <param name="timeoutSeconds">Tiempo límite.</param>
+    /// <param name="ct">Cancela la ejecución.</param>
+    /// <returns>El resultado, o null si no había contraseña que probar.</returns>
+    private Task<CommandResult?> ConContrasenaAsync(
+        string command, int timeoutSeconds, CancellationToken ct) =>
+        _ordenDelReintento is null
+            ? Task.FromResult<CommandResult?>(null)
+            : _ordenDelReintento.IntentarAsync(command, timeoutSeconds, ct);
+
+    /// <summary>Un intento en una conexión propia que se abre y se cierra con él.</summary>
+    /// <param name="command">La línea a ejecutar.</param>
+    /// <param name="timeoutSeconds">Tiempo límite.</param>
+    /// <param name="alRecibir">Recibe cada línea de la salida estándar.</param>
+    /// <param name="ct">Cancela el intento y corta la conexión.</param>
+    /// <returns>El resultado, con la salida que llegó aunque se haya cortado. Nunca lanza.</returns>
+    private async Task<CommandResult> UnIntentoEnVivoAsync(
+        string command, int timeoutSeconds, Action<string> alRecibir, CancellationToken ct)
+    {
+        var reloj = Stopwatch.StartNew();
+        var salida = new StringBuilder();
+
+        using var limite = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limite.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+
+        using var cliente = new SshSession(_request, _verifier).CreateClientForCommands(_credential);
+        cliente.KeepAliveInterval = TimeSpan.FromSeconds(20);
+
+        CommandResult Cortado(string motivo) =>
+            Anotado(command, reloj.Elapsed, new CommandResult(-1, salida.ToString(), motivo));
+
+        string MotivoDelCorte() => ct.IsCancellationRequested
+            ? "Se canceló el comando."
+            : $"El comando excedió los {timeoutSeconds} segundos.";
+
+        try
+        {
+            await Task.Run(() => cliente.Connect(), limite.Token).ConfigureAwait(false);
+
+            using var comando = cliente.CreateCommand(command);
+            var ejecucion = comando.BeginExecute();
+
+            // Leer la salida no se puede cancelar: cortar la conexión es lo que la destraba.
+            using (limite.Token.Register(() => Task.Run(() => Desconectar(cliente))))
+            {
+                using var lector = new StreamReader(
+                    comando.OutputStream, Encoding.UTF8, false, 4096, leaveOpen: true);
+
+                while (await lector.ReadLineAsync(CancellationToken.None).ConfigureAwait(false)
+                       is { } linea)
+                {
+                    salida.Append(linea).Append('\n');
+                    alRecibir(linea);
+                }
+            }
+
+            if (limite.IsCancellationRequested)
+            {
+                return Cortado(MotivoDelCorte());
+            }
+
+            comando.EndExecute(ejecucion);
+
+            return Anotado(
+                command,
+                reloj.Elapsed,
+                new CommandResult(comando.ExitStatus ?? 0, salida.ToString(), comando.Error ?? string.Empty));
+        }
+        catch (Exception) when (limite.IsCancellationRequested)
+        {
+            return Cortado(MotivoDelCorte());
+        }
+        catch (Exception ex)
+        {
+            return Cortado(ex.Message);
+        }
+    }
+
+    /// <summary>Corta una conexión sin lanzar, aunque ya esté cerrada.</summary>
+    /// <param name="cliente">La conexión.</param>
+    private static void Desconectar(SshClient cliente)
+    {
+        try
+        {
+            if (cliente.IsConnected)
+            {
+                cliente.Disconnect();
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>Las líneas de una salida, sin la vacía que deja el salto final.</summary>
+    /// <param name="salida">La salida, o null.</param>
+    /// <returns>Las líneas; ninguna si la salida está vacía.</returns>
+    private static IEnumerable<string> Lineas(string? salida)
+    {
+        var texto = (salida ?? string.Empty).ReplaceLineEndings("\n").TrimEnd('\n');
+
+        return texto.Length == 0 ? [] : texto.Split('\n');
     }
 
     /// <summary>Prepara un comando para que <c>sudo</c> lo alcance entero y no sólo al primer tramo.</summary>

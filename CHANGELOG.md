@@ -10,6 +10,19 @@
   de entorno con que se levantó; confirma antes del `up -d` diciendo qué servicios arranca, avisa si
   el compose ya no existe o si los contenedores no coinciden, muestra la salida mientras llega en una
   conexión propia, se puede cancelar y refresca el inventario.
+- **Docker: el panel es un árbol de stacks**, con los servicios colgando de su proyecto, grupos
+  plegables, CPU y memoria sumados por stack, buscador, puertos separados en expuestos, locales e
+  internos, y la imagen al final con el nombre completo en la ayuda emergente. Los trabajos que
+  terminaron con código 0 van en gris como «terminó bien».
+- **Ficha del stack** con doble clic sobre la cabecera: cómo se levantó, dependencias, redes, origen
+  de cada imagen, los archivos compose tal como están en el servidor y coloreados, el registro de
+  todos los servicios en vivo, y las acciones del stack. Un clic sobre un servicio abre la ficha
+  de su contenedor.
+- **Docker: reiniciar, detener e iniciar un stack** (`docker compose restart`, `stop` y `start`)
+  desde el menú del proyecto y desde la ficha, con confirmación. No se ofrece `down`.
+- **Docker: solapa Recursos** con el disco de Docker, imágenes, contenedores, volúmenes, redes y
+  caché de compilación: tamaño, quién usa cada uno, en verde lo que se usa y en rojo lo que se podría
+  liberar. Sólo lectura.
 - **El mouse llega a las aplicaciones del servidor**: mc, htop, vim con `mouse=a` y tmux reciben
   clics, arrastre y rueda. Shift+arrastre sigue seleccionando.
 - **Modificadoras como xterm**: Ctrl+flechas salta de palabra, Shift/Ctrl/Alt viajan en flechas,
@@ -20,6 +33,8 @@
 
 ### Corregido
 
+- Un servicio compose con `container_name` propio aparecía dos veces: con su contenedor y como
+  «sin levantar». Ahora se lo relaciona por las etiquetas del contenedor.
 - Ya no se imprime basura con las secuencias DCS/APC (vim, tmux) ni con `CSI > …` que vim manda al
   arrancar y que se aplicaban como atributos.
 - Llenar la línea exacta dejaba una línea en blanco de más; el retroceso en el borde borraba el

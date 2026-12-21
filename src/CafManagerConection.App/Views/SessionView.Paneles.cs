@@ -578,7 +578,7 @@ public partial class SessionView
                         var panel = new DockerPanel(
                             _inventario, control, _registro.Connection.Name);
                         await panel.RefrescarAsync().ConfigureAwait(true);
-                        return panel;
+                        return SolapasDeDocker(panel, new RecursosDeDockerPanel(control));
                     }
 
                 case TipoPanel.Nginx when _inventario is not null:
@@ -628,6 +628,40 @@ public partial class SessionView
 
             return null;
         }
+    }
+
+    /// <summary>El panel de Docker en dos solapas: los contenedores, ya leídos, y los recursos, que se miden la primera vez que se abren.</summary>
+    /// <param name="contenedores">El panel de contenedores, ya leído.</param>
+    /// <param name="recursos">El panel de recursos, sin leer.</param>
+    /// <returns>Las solapas, con la de contenedores elegida.</returns>
+    private static TabControl SolapasDeDocker(DockerPanel contenedores, RecursosDeDockerPanel recursos)
+    {
+        var deRecursos = new TabItem { Header = "Recursos", Content = recursos };
+
+        var solapas = new TabControl
+        {
+            Items =
+            {
+                new TabItem { Header = "Contenedores", Content = contenedores },
+                deRecursos,
+            },
+            SelectedIndex = 0,
+        };
+
+        var medido = false;
+
+        solapas.SelectionChanged += async (_, e) =>
+        {
+            if (!ReferenceEquals(e.OriginalSource, solapas) || medido || !deRecursos.IsSelected)
+            {
+                return;
+            }
+
+            medido = true;
+            await recursos.RefrescarAsync().ConfigureAwait(true);
+        };
+
+        return solapas;
     }
 
     /// <summary>Por qué falló el último intento de armar un panel, para poder mostrarlo en su lugar.</summary>

@@ -17,7 +17,7 @@ namespace CafManagerConection.App.Panels;
 [SupportedOSPlatform("windows")]
 public sealed class DockerPanel : PanelInventario
 {
-    /// <summary>Una fila de la tabla: cabecera de proyecto o contenedor.</summary>
+    /// <summary>Una fila de la tabla: cabecera de un stack o contenedor.</summary>
     public sealed record Fila(
         string Nombre,
         string Imagen,
@@ -32,7 +32,35 @@ public sealed class DockerPanel : PanelInventario
         string Identidad = "",
         bool IdentidadConocida = false,
         string Real = "",
-        string Proyecto = "");
+        string Proyecto = "")
+    {
+        /// <summary>El triángulo para plegar o desplegar la cabecera; vacío en los contenedores.</summary>
+        public string Pliegue { get; init; } = string.Empty;
+
+        /// <summary>Cuánto se corre el nombre a la derecha para colgar de su stack.</summary>
+        public double Sangria { get; init; }
+
+        /// <summary>Ayuda emergente del nombre: dónde vive el stack, o el nombre real del contenedor.</summary>
+        public string? AyudaDelNombre { get; init; }
+
+        /// <summary>Ayuda emergente del estado: el texto entero que da Docker.</summary>
+        public string? AyudaDelEstado { get; init; }
+
+        /// <summary>Ayuda emergente de la imagen: el nombre completo, con registro y digest.</summary>
+        public string? AyudaDeLaImagen { get; init; }
+
+        /// <summary>Ayuda emergente de los puertos: cada uno con su dirección y desde dónde se llega.</summary>
+        public string? AyudaDePuertos { get; init; }
+
+        /// <summary>Los puertos juntados por alcance, cada grupo con su icono.</summary>
+        public IReadOnlyList<TramoDePuertos> TramosDePuertos { get; init; } = [];
+    }
+
+    /// <summary>Los puertos de un mismo alcance, con el icono que lo distingue.</summary>
+    /// <param name="Icono">La clave del icono.</param>
+    /// <param name="Color">El pincel del icono.</param>
+    /// <param name="Texto">Los puertos, separados por comas.</param>
+    public sealed record TramoDePuertos(string Icono, Brush Color, string Texto);
 
     /// <summary>Un proyecto compose, con sus contenedores y los servicios que no llegaron a tener uno.</summary>
     public sealed record GrupoProyecto(
@@ -41,6 +69,9 @@ public sealed class DockerPanel : PanelInventario
         IReadOnlyList<string> ServiciosSinContenedor);
 
     /// <summary>Junta los contenedores por proyecto compose y les suma los servicios declarados que no llegaron a tener contenedor.</summary>
+    /// <param name="todos">Los contenedores leídos.</param>
+    /// <param name="proyectos">Los proyectos de <c>docker compose ls</c>, con sus servicios.</param>
+    /// <returns>Un grupo por proyecto, ordenados por nombre; los contenedores sin compose quedan afuera.</returns>
     public static List<GrupoProyecto> Agrupar(
         IReadOnlyList<ContainerInfo> todos, IReadOnlyList<ComposeProject> proyectos)
     {
@@ -79,6 +110,24 @@ public sealed class DockerPanel : PanelInventario
 
     private IReadOnlyList<ComposeProject> _proyectos = [];
 
+    /// <summary>Los stacks plegados, por nombre; los contenedores sin compose, con la clave vacía.</summary>
+    private readonly HashSet<string> _plegados = new(StringComparer.Ordinal);
+
+    /// <summary>Lo que se escribió en el buscador.</summary>
+    private string _filtro = string.Empty;
+
+    /// <summary>Lo último que se pintó, para volver a pintarlo al plegar o al buscar sin preguntarle nada al servidor.</summary>
+    private (IReadOnlyList<ContainerInfo> Todos, List<GrupoProyecto> Agrupados,
+        IReadOnlyDictionary<string, string> Rutas,
+        IReadOnlyDictionary<string, ContainerUsage>? Consumo)? _pintado;
+
+    /// <summary>Marca el triángulo de plegar, para que el doble clic sobre él no abra la ficha.</summary>
+    private static readonly object MarcaDelPliegue = new();
+
+    /// <summary>Crea el panel con sus columnas, el buscador y el menú contextual.</summary>
+    /// <param name="inventario">Lee contenedores, proyectos y consumo.</param>
+    /// <param name="control">Ejecuta las acciones sobre contenedores y stacks.</param>
+    /// <param name="servidor">El nombre del servidor, para los títulos y avisos.</param>
     public DockerPanel(PlatformInventory inventario, ControlDeDocker control, string servidor)
         : base("Docker")
     {
@@ -86,16 +135,18 @@ public sealed class DockerPanel : PanelInventario
         _control = control;
         _servidor = servidor;
 
-        ColumnaConIdentidad("Nombre", nameof(Fila.Nombre), 2);
-        Columna("Imagen", nameof(Fila.Imagen), 1.4);
+        ColumnaDeNombre();
         ColumnaDeEstado();
         Columna("CPU", nameof(Fila.Cpu), 0.6);
-        Columna("Memoria", nameof(Fila.Memoria), 1.1);
-        Columna("Puertos", nameof(Fila.Puertos), 1.2);
+        Columna("Memoria", nameof(Fila.Memoria), 1.0);
+        ColumnaDePuertos();
+        ColumnaDeImagen();
 
         ItemContainerStyle();
+        PonerBarra(Buscador());
 
-        Tabla.MouseDoubleClick += (_, _) => AbrirFicha();
+        Tabla.MouseDoubleClick += (_, e) => AlDobleClic(e);
+        Tabla.PreviewKeyDown += (_, e) => AlTeclear(e);
 
         Tabla.ContextMenuOpening += (_, e) =>
         {
@@ -188,12 +239,24 @@ public sealed class DockerPanel : PanelInventario
             menu.Items.Add(item);
         }
 
+        menu.Items.Add(MenuIconos.Item(
+            $"Ver el stack «{proyecto}»…", () => AbrirStack(proyecto),
+            icono: IconosDeLaInterfaz.Stack, color: texto));
+        menu.Items.Add(new Separator());
+
         Item($"docker compose pull  ·  {proyecto}", AccionDeCompose.Pull,
             IconosDeLaInterfaz.Bajar, texto);
         Item($"docker compose up -d  ·  {proyecto}…", AccionDeCompose.Up,
             IconosDeLaInterfaz.Levantar, (Brush)FindResource("EstadoConectado"));
         Item($"Pull + up -d  ·  {proyecto}…", AccionDeCompose.PullYUp,
             IconosDeLaInterfaz.Refrescar, texto);
+        menu.Items.Add(new Separator());
+        Item($"docker compose restart  ·  {proyecto}…", AccionDeCompose.Restart,
+            IconosDeLaInterfaz.Reconectar, texto);
+        Item($"docker compose stop  ·  {proyecto}…", AccionDeCompose.Stop,
+            IconosDeLaInterfaz.Detener, (Brush)FindResource("Destructivo"));
+        Item($"docker compose start  ·  {proyecto}…", AccionDeCompose.Start,
+            IconosDeLaInterfaz.Iniciar, (Brush)FindResource("EstadoConectado"));
 
         if (problema is not null)
         {
@@ -222,27 +285,29 @@ public sealed class DockerPanel : PanelInventario
     /// <summary>Ejecuta una acción de compose sobre el proyecto, con confirmación si arranca o recrea contenedores, mostrando la salida mientras llega.</summary>
     /// <param name="accion">Qué se ejecuta.</param>
     /// <param name="proyecto">El nombre del proyecto compose.</param>
-    private async Task EjecutarComposeAsync(AccionDeCompose accion, string proyecto)
+    /// <param name="sobre">La ventana sobre la que se pregunta y se avisa; null para la del panel.</param>
+    private async Task EjecutarComposeAsync(AccionDeCompose accion, string proyecto, Window? sobre = null)
     {
         if (Window.GetWindow(this) is not { } ventana)
         {
             return;
         }
 
+        var avisos = sobre ?? ventana;
         var verbo = ComandosDeCompose.Verbo(accion);
 
         if (AccionesDeComposeEnCurso.Que(_servidor, proyecto) is { } enCurso)
         {
-            Dialogos.Advertir(ventana, $"No se puede ejecutar {verbo}", YaEnCurso(proyecto, enCurso));
+            Dialogos.Advertir(avisos, $"No se puede ejecutar {verbo}", YaEnCurso(proyecto, enCurso));
             return;
         }
 
-        if (await DestinoAlDiaAsync(ventana, proyecto, verbo).ConfigureAwait(true) is not { } destino)
+        if (await DestinoAlDiaAsync(avisos, proyecto, verbo).ConfigureAwait(true) is not { } destino)
         {
             return;
         }
 
-        if (accion != AccionDeCompose.Pull && !ConfirmarCompose(ventana, accion, destino))
+        if (accion != AccionDeCompose.Pull && !ConfirmarCompose(avisos, accion, destino))
         {
             return;
         }
@@ -250,7 +315,7 @@ public sealed class DockerPanel : PanelInventario
         if (!AccionesDeComposeEnCurso.Tomar(_servidor, proyecto, verbo))
         {
             Dialogos.Advertir(
-                ventana,
+                avisos,
                 $"No se puede ejecutar {verbo}",
                 YaEnCurso(proyecto, AccionesDeComposeEnCurso.Que(_servidor, proyecto) ?? verbo));
             return;
@@ -258,7 +323,7 @@ public sealed class DockerPanel : PanelInventario
 
         try
         {
-            await CorrerComposeAsync(ventana, accion, destino).ConfigureAwait(true);
+            await CorrerComposeAsync(ventana, avisos, accion, destino).ConfigureAwait(true);
         }
         finally
         {
@@ -293,22 +358,44 @@ public sealed class DockerPanel : PanelInventario
         return null;
     }
 
-    /// <summary>Pregunta antes de un <c>up -d</c>, diciendo qué servicios arranca y con qué archivos.</summary>
+    /// <summary>Pregunta antes de una acción que arranca, detiene o recrea contenedores, diciendo qué hace y con qué archivos.</summary>
     /// <param name="ventana">Sobre qué ventana preguntar.</param>
-    /// <param name="accion">Up o pull + up.</param>
+    /// <param name="accion">Cualquier acción salvo el pull solo.</param>
     /// <param name="destino">El proyecto, ya validado.</param>
     /// <returns>Si se confirmó.</returns>
     private bool ConfirmarCompose(Window ventana, AccionDeCompose accion, DestinoDeCompose destino)
     {
         var verbo = ComandosDeCompose.Verbo(accion);
         var n = Environment.NewLine;
+        var levanta = accion is AccionDeCompose.Up or AccionDeCompose.PullYUp;
+
+        var (efecto, boton) = accion switch
+        {
+            AccionDeCompose.Stop => (
+                "Los contenedores del stack se detienen y el servicio queda caído hasta iniciarlos de nuevo. "
+                + "No se borran contenedores, redes ni volúmenes.",
+                "Detener"),
+            AccionDeCompose.Start => (
+                "Arrancan los contenedores detenidos del stack. No crea los que falten ni toma cambios "
+                + "del compose: para eso está up -d.",
+                "Iniciar"),
+            AccionDeCompose.Restart => (
+                "Los contenedores del stack se reinician sin recrearse: no toman imágenes nuevas ni cambios "
+                + "del compose, y quedan unos segundos sin servicio.",
+                "Reiniciar"),
+            AccionDeCompose.Up => (
+                "Los contenedores cuya imagen o definición cambió se recrean y quedan unos segundos sin servicio.",
+                "Levantar"),
+            _ => (
+                "Los contenedores cuya imagen o definición cambió se recrean y quedan unos segundos sin servicio.",
+                "Actualizar y levantar"),
+        };
 
         var detalle = new System.Text.StringBuilder()
             .Append($"Se va a ejecutar docker compose {verbo} sobre el proyecto «{destino.Proyecto}» ")
-            .Append($"en {_servidor}. Los contenedores cuya imagen o definición cambió se recrean ")
-            .Append("y quedan unos segundos sin servicio.");
+            .Append($"en {_servidor}. {efecto}");
 
-        if (ServiciosQueArrancan(destino.Proyecto, _contenedores, _proyectos) is { Count: > 0 } arrancan)
+        if (levanta && ServiciosQueArrancan(destino.Proyecto, _contenedores, _proyectos) is { Count: > 0 } arrancan)
         {
             detalle.Append($"{n}{n}También arrancan los que hoy están detenidos o sin levantar: ")
                 .Append(string.Join(", ", arrancan)).Append('.');
@@ -326,13 +413,12 @@ public sealed class DockerPanel : PanelInventario
             detalle.Append($"{n}Archivos de entorno: {string.Join(", ", entorno)}");
         }
 
-        detalle.Append($"{n}{n}No se pasa ningún --profile: los servicios que sólo se levantan con uno quedan afuera.");
+        if (levanta)
+        {
+            detalle.Append($"{n}{n}No se pasa ningún --profile: los servicios que sólo se levantan con uno quedan afuera.");
+        }
 
-        return Dialogos.Confirmar(
-            ventana,
-            $"¿docker compose {verbo}?",
-            detalle.ToString(),
-            accion == AccionDeCompose.Up ? "Levantar" : "Actualizar y levantar");
+        return Dialogos.Confirmar(ventana, $"¿docker compose {verbo}?", detalle.ToString(), boton);
     }
 
     /// <summary>Los servicios del proyecto que un <c>up -d</c> va a arrancar: los de contenedores detenidos y los que nunca tuvieron uno.</summary>
@@ -358,10 +444,12 @@ public sealed class DockerPanel : PanelInventario
     }
 
     /// <summary>Corre la acción con la salida a la vista y la opción de cancelar, deja el resultado en el mismo visor y refresca la tabla, salvo que la pestaña se haya cerrado mientras corría.</summary>
-    /// <param name="ventana">La ventana dueña del visor.</param>
+    /// <param name="ventana">La ventana dueña del visor: la del panel, que sigue abierta aunque se cierre la que pidió la acción.</param>
+    /// <param name="avisos">La ventana sobre la que se avisa si no se ejecutó.</param>
     /// <param name="accion">Qué se ejecuta.</param>
     /// <param name="destino">El proyecto, ya validado y confirmado.</param>
-    private async Task CorrerComposeAsync(Window ventana, AccionDeCompose accion, DestinoDeCompose destino)
+    private async Task CorrerComposeAsync(
+        Window ventana, Window avisos, AccionDeCompose accion, DestinoDeCompose destino)
     {
         var titulo = $"docker compose {ComandosDeCompose.Verbo(accion)} · {destino.Proyecto} · {_servidor}";
 
@@ -372,6 +460,9 @@ public sealed class DockerPanel : PanelInventario
         {
             AccionDeCompose.Pull => "Bajando imágenes de",
             AccionDeCompose.Up => "Levantando",
+            AccionDeCompose.Stop => "Deteniendo",
+            AccionDeCompose.Start => "Iniciando",
+            AccionDeCompose.Restart => "Reiniciando",
             _ => "Bajando imágenes y levantando",
         };
 
@@ -408,7 +499,7 @@ public sealed class DockerPanel : PanelInventario
             visor.Terminar($"{titulo} · no se ejecutó", r.Texto);
             visor.Close();
             Dialogos.Advertir(
-                ventana,
+                avisos,
                 $"No se ejecutó {ComandosDeCompose.Verbo(accion)}",
                 r.Texto + OrigenDeLosArchivos(destino.Proyecto));
             return;
@@ -453,6 +544,7 @@ public sealed class DockerPanel : PanelInventario
               + string.Join(Environment.NewLine, lineas);
     }
 
+    /// <summary>Abre la ficha del contenedor elegido; si no hay uno elegido, no hace nada.</summary>
     private void AbrirFicha()
     {
         if (Elegido is not { } elegido || Window.GetWindow(this) is not { } ventana)
@@ -470,6 +562,142 @@ public sealed class DockerPanel : PanelInventario
         }
     }
 
+    /// <summary>Abre la ficha del stack: cómo se levantó, sus servicios, dependencias, redes y registro.</summary>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    private void AbrirStack(string proyecto)
+    {
+        if (Window.GetWindow(this) is not { } ventana)
+        {
+            return;
+        }
+
+        var ficha = new StackWindow(
+            _control,
+            proyecto,
+            _servidor,
+            _proyectos,
+            (accion, sobre) => EjecutarComposeAsync(accion, proyecto, sobre))
+        {
+            Owner = ventana,
+        };
+
+        ficha.ShowDialog();
+    }
+
+    /// <summary>El doble clic abre la ficha del stack sobre una cabecera y la del contenedor sobre uno; sobre el triángulo de plegar no abre nada.</summary>
+    /// <param name="e">El clic, para saber sobre qué cayó.</param>
+    private void AlDobleClic(System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (EsDelPliegue(e.OriginalSource as DependencyObject))
+        {
+            return;
+        }
+
+        if (Tabla.SelectedItem is Fila { EsCabecera: true, Proyecto.Length: > 0 } cabecera)
+        {
+            AbrirStack(cabecera.Proyecto);
+            return;
+        }
+
+        AbrirFicha();
+    }
+
+    /// <summary>Si el elemento está dentro del triángulo de plegar de una fila.</summary>
+    /// <param name="elemento">Donde cayó el clic.</param>
+    /// <returns>Verdadero si alguno de sus contenedores visuales es el triángulo.</returns>
+    private static bool EsDelPliegue(DependencyObject? elemento)
+    {
+        for (var actual = elemento; actual is not null and not DataGridCell;
+             actual = VisualTreeHelper.GetParent(actual))
+        {
+            if (actual is FrameworkElement { Tag: var marca } && ReferenceEquals(marca, MarcaDelPliegue))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Con una cabecera elegida, la flecha izquierda la pliega y la derecha la despliega.</summary>
+    /// <param name="e">La tecla.</param>
+    private void AlTeclear(System.Windows.Input.KeyEventArgs e)
+    {
+        if (Tabla.SelectedItem is not Fila { EsCabecera: true } cabecera)
+        {
+            return;
+        }
+
+        var plegar = e.Key switch
+        {
+            System.Windows.Input.Key.Left => true,
+            System.Windows.Input.Key.Right => false,
+            _ => (bool?)null,
+        };
+
+        if (plegar is { } si && _plegados.Contains(cabecera.Proyecto) != si)
+        {
+            Alternar(cabecera.Proyecto);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>Pliega el grupo si está desplegado y al revés, y vuelve a pintar.</summary>
+    /// <param name="grupo">El nombre del stack, o vacío para los contenedores sin compose.</param>
+    private void Alternar(string grupo)
+    {
+        if (!_plegados.Remove(grupo))
+        {
+            _plegados.Add(grupo);
+        }
+
+        Repintar();
+    }
+
+    /// <summary>Vuelve a pintar lo último leído, con el plegado y la búsqueda de ahora.</summary>
+    private void Repintar()
+    {
+        if (_pintado is { } p)
+        {
+            Pintar(p.Todos, p.Agrupados, p.Rutas, p.Consumo);
+        }
+    }
+
+    /// <summary>El buscador de la barra: filtra stacks, servicios y contenedores mientras se escribe; Escape lo limpia.</summary>
+    /// <returns>El campo, listo para la barra del panel.</returns>
+    private TextBox Buscador()
+    {
+        var campo = new TextBox
+        {
+            Width = 300,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Tag = "Buscar stack, servicio o imagen…",
+            ToolTip = "Muestra los stacks cuyo nombre coincide, y de los demás sólo los servicios que coinciden.",
+        };
+
+        campo.SetResourceReference(StyleProperty, "CampoBusqueda");
+
+        campo.TextChanged += (_, _) =>
+        {
+            _filtro = campo.Text.Trim();
+            Repintar();
+        };
+
+        campo.KeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Escape && campo.Text.Length > 0)
+            {
+                campo.Clear();
+                e.Handled = true;
+            }
+        };
+
+        return campo;
+    }
+
+    /// <summary>Inicia, detiene o reinicia un contenedor después de confirmarlo, y refresca la tabla.</summary>
+    /// <param name="accion">Qué se hace.</param>
+    /// <param name="contenedor">La fila del contenedor.</param>
     private async Task EjecutarAsync(AccionDeContenedor accion, Fila contenedor)
     {
         if (Window.GetWindow(this) is not { } ventana)
@@ -516,6 +744,10 @@ public sealed class DockerPanel : PanelInventario
         await RefrescarAsync().ConfigureAwait(true);
     }
 
+    /// <summary>Agrega una columna de texto simple.</summary>
+    /// <param name="cabecera">El título.</param>
+    /// <param name="propiedad">La propiedad de la fila que muestra.</param>
+    /// <param name="peso">El ancho relativo.</param>
     private void Columna(string cabecera, string propiedad, double peso) =>
         Tabla.Columns.Add(new DataGridTextColumn
         {
@@ -524,12 +756,91 @@ public sealed class DockerPanel : PanelInventario
             Width = new DataGridLength(peso, DataGridLengthUnitType.Star),
         });
 
-    /// <summary>Columna de estado, con el glifo de la gravedad al lado del texto que trae Docker.</summary>
+    /// <summary>Columna del nombre: triángulo de plegar en las cabeceras, sangría en los servicios, icono de qué es y el nombre, entero en la ayuda emergente si no entra.</summary>
+    private void ColumnaDeNombre()
+    {
+        var pliegue = new FrameworkElementFactory(typeof(Border));
+        pliegue.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+        pliegue.SetValue(FrameworkElement.WidthProperty, 18.0);
+        pliegue.SetValue(FrameworkElement.TagProperty, MarcaDelPliegue);
+        pliegue.SetValue(FrameworkElement.CursorProperty, System.Windows.Input.Cursors.Hand);
+        pliegue.AddHandler(UIElement.MouseLeftButtonDownEvent,
+            new System.Windows.Input.MouseButtonEventHandler(AlTocarPliegue));
+
+        var triangulo = new FrameworkElementFactory(typeof(IconoVectorial));
+        triangulo.SetValue(IconoVectorial.TamanoProperty, 12.0);
+        triangulo.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        triangulo.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
+        triangulo.SetBinding(IconoVectorial.ClaveProperty, new Binding(nameof(Fila.Pliegue)));
+        triangulo.SetResourceReference(IconoVectorial.PincelProperty, "TextoTenue");
+        pliegue.AppendChild(triangulo);
+
+        var sangria = new FrameworkElementFactory(typeof(FrameworkElement));
+        sangria.SetBinding(FrameworkElement.WidthProperty, new Binding(nameof(Fila.Sangria)));
+
+        var icono = IconoDeCelda(
+            nameof(Fila.Identidad),
+            new Binding(nameof(Fila.IdentidadConocida)) { Converter = new PincelDelEnfasis() });
+
+        ColumnaConPlantilla(
+            "Nombre",
+            CeldaDeNombre([pliegue, sangria, icono], nameof(Fila.Nombre), fila => (fila as Fila)?.AyudaDelNombre),
+            1.8);
+    }
+
+    /// <summary>Pliega o despliega la cabecera cuyo triángulo se tocó.</summary>
+    /// <param name="sender">El triángulo.</param>
+    /// <param name="e">El clic; se marca atendido para que no cambie la selección.</param>
+    private void AlTocarPliegue(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: Fila { EsCabecera: true } cabecera })
+        {
+            Tabla.SelectedItem = cabecera;
+            Alternar(cabecera.Proyecto);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>Columna de los puertos: los expuestos a la red, los locales y los internos, cada grupo con su icono.</summary>
+    private void ColumnaDePuertos()
+    {
+        var lista = new FrameworkElementFactory(typeof(ItemsControl));
+        lista.SetBinding(ItemsControl.ItemsSourceProperty, new Binding(nameof(Fila.TramosDePuertos)));
+        lista.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(Fila.AyudaDePuertos)));
+        lista.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+
+        var horizontal = new FrameworkElementFactory(typeof(StackPanel));
+        horizontal.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+        lista.SetValue(ItemsControl.ItemsPanelProperty, new ItemsPanelTemplate(horizontal));
+
+        var tramo = new FrameworkElementFactory(typeof(StackPanel));
+        tramo.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+        tramo.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 12, 0));
+        tramo.AppendChild(IconoDeCelda(nameof(TramoDePuertos.Icono), new Binding(nameof(TramoDePuertos.Color))));
+        tramo.AppendChild(TextoDeCelda(nameof(TramoDePuertos.Texto)));
+
+        lista.SetValue(ItemsControl.ItemTemplateProperty, new DataTemplate { VisualTree = tramo });
+
+        ColumnaConPlantilla("Puertos", lista, 1.4);
+    }
+
+    /// <summary>Columna de la imagen, al final y abreviada: el nombre completo queda en la ayuda emergente.</summary>
+    private void ColumnaDeImagen()
+    {
+        var texto = TextoDeCelda(nameof(Fila.Imagen));
+        texto.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(Fila.AyudaDeLaImagen)));
+        texto.SetResourceReference(TextBlock.ForegroundProperty, "TextoTenue");
+
+        ColumnaConPlantilla("Imagen", texto, 1.1);
+    }
+
+    /// <summary>Columna de estado, con el glifo de la gravedad al lado del texto; el texto entero de Docker queda en la ayuda emergente.</summary>
     private void ColumnaDeEstado()
     {
         var plantilla = new DataTemplate();
         var fila = new FrameworkElementFactory(typeof(StackPanel));
         fila.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+        fila.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(Fila.AyudaDelEstado)));
 
         var icono = new FrameworkElementFactory(typeof(IconoVectorial));
         icono.SetValue(IconoVectorial.TamanoProperty, 13.0);
@@ -556,6 +867,7 @@ public sealed class DockerPanel : PanelInventario
         });
     }
 
+    /// <summary>Estilo de filas y celdas: las cabeceras de stack en negrita sobre una franja, y cada fila con el color de su gravedad.</summary>
     private void ItemContainerStyle()
     {
         var estilo = new Style(typeof(DataGridRow), (Style)FindResource(typeof(DataGridRow)));
@@ -570,6 +882,14 @@ public sealed class DockerPanel : PanelInventario
 
         estilo.Triggers.Add(cabecera);
 
+        var franja = new MultiDataTrigger();
+        franja.Conditions.Add(new Condition(new Binding(nameof(Fila.EsCabecera)), true));
+        franja.Conditions.Add(new Condition(
+            new Binding(nameof(DataGridRow.IsSelected)) { RelativeSource = RelativeSource.Self }, false));
+        franja.Setters.Add(new Setter(BackgroundProperty, new DynamicResourceExtension("Apagado")));
+
+        estilo.Triggers.Add(franja);
+
         Tabla.RowStyle = estilo;
 
         var celda = new Style(typeof(DataGridCell), (Style)FindResource(typeof(DataGridCell)));
@@ -578,6 +898,8 @@ public sealed class DockerPanel : PanelInventario
     }
 
     /// <summary>Glifo y pincel que le corresponden a una gravedad, ya resueltos contra el tema.</summary>
+    /// <param name="gravedad">La gravedad.</param>
+    /// <returns>La clave del icono y el pincel.</returns>
     private (string Icono, Brush Color) EstiloDeGravedad(GravedadDeContenedor gravedad) =>
         gravedad switch
         {
@@ -594,6 +916,8 @@ public sealed class DockerPanel : PanelInventario
         };
 
     /// <summary>Gravedad de un grupo compose, a partir de la de sus contenedores.</summary>
+    /// <param name="contenedores">Los contenedores que cuentan.</param>
+    /// <returns>Falla si alguno falla; si no, corriendo si alguno corre; si no, advertencia o detenido.</returns>
     private static GravedadDeContenedor GravedadDeGrupo(IEnumerable<ContainerInfo> contenedores)
     {
         var gravedades = contenedores.Select(c => c.Gravedad).ToHashSet();
@@ -635,6 +959,7 @@ public sealed class DockerPanel : PanelInventario
 
         if (!contenedores.Success)
         {
+            _pintado = null;
             MostrarError(contenedores.Error);
             return;
         }
@@ -682,70 +1007,234 @@ public sealed class DockerPanel : PanelInventario
             : $"{Detalle(todos, agrupados.Count)} · sin datos de consumo: {uso.Error}");
     }
 
+    /// <summary>Pinta el árbol: cada stack con sus servicios colgando, y los contenedores sin compose al final; respeta lo plegado y lo buscado, y conserva la fila elegida.</summary>
+    /// <param name="todos">Los contenedores leídos.</param>
+    /// <param name="agrupados">Los stacks, con sus contenedores y servicios sin levantar.</param>
+    /// <param name="rutas">Los archivos de cada stack según <c>docker compose ls</c>.</param>
+    /// <param name="consumo">El consumo por contenedor; null mientras se mide.</param>
     private void Pintar(
         IReadOnlyList<ContainerInfo> todos,
         List<GrupoProyecto> agrupados,
         IReadOnlyDictionary<string, string> rutas,
         IReadOnlyDictionary<string, ContainerUsage>? consumo)
     {
+        _pintado = (todos, agrupados, rutas, consumo);
+
+        var elegida = Tabla.SelectedItem as Fila;
         var filas = new List<Fila>();
 
         foreach (var grupo in agrupados)
         {
-            var enMarcha = grupo.Contenedores.Count(c => c.IsRunning);
-            var total = grupo.Contenedores.Count + grupo.ServiciosSinContenedor.Count;
-            var (icono, color) = EstiloDeGravedad(GravedadDeGrupo(grupo.Contenedores));
+            var todoElStack = Contiene(grupo.Nombre, _filtro);
+            var contenedores = grupo.Contenedores
+                .Where(c => todoElStack || Coincide(c, _filtro))
+                .OrderBy(c => c.ComposeService, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var sinLevantar = grupo.ServiciosSinContenedor
+                .Where(s => todoElStack || Contiene(s, _filtro))
+                .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
-            filas.Add(new Fila(
-                grupo.Nombre,
-                "compose",
-                $"{enMarcha}/{total}",
-                string.Empty,
-                string.Empty,
-                rutas.GetValueOrDefault(grupo.Nombre, string.Empty),
-                EsCabecera: true,
-                Corriendo: enMarcha > 0,
-                icono,
-                color,
-                Proyecto: grupo.Nombre));
-
-            foreach (var c in grupo.Contenedores
-                .OrderBy(c => c.ComposeService, StringComparer.OrdinalIgnoreCase))
+            if (!todoElStack && contenedores.Count == 0 && sinLevantar.Count == 0)
             {
-                filas.Add(AFila(c, consumo, sangria: true) with { Proyecto = grupo.Nombre });
+                continue;
             }
 
-            foreach (var servicio in grupo.ServiciosSinContenedor
-                .OrderBy(s => s, StringComparer.OrdinalIgnoreCase))
+            var plegado = _filtro.Length == 0 && _plegados.Contains(grupo.Nombre);
+
+            filas.Add(CabeceraDeStack(grupo, rutas.GetValueOrDefault(grupo.Nombre), consumo, plegado));
+
+            if (plegado)
             {
-                filas.Add(FilaSinContenedor(servicio) with { Proyecto = grupo.Nombre });
+                continue;
             }
+
+            filas.AddRange(contenedores.Select(c => AFila(c, consumo, sangria: true) with { Proyecto = grupo.Nombre }));
+            filas.AddRange(sinLevantar.Select(s => FilaSinContenedor(s) with { Proyecto = grupo.Nombre }));
         }
 
         var sueltos = todos
-            .Where(c => c.IsStandalone)
+            .Where(c => c.IsStandalone && Coincide(c, _filtro))
             .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         if (sueltos.Count > 0)
         {
-            if (agrupados.Count > 0)
-            {
-                var (icono, color) = EstiloDeGravedad(GravedadDeGrupo(sueltos));
+            var conCabecera = agrupados.Count > 0;
+            var plegado = conCabecera && _filtro.Length == 0 && _plegados.Contains(string.Empty);
 
-                filas.Add(new Fila(
-                    "Sin compose", string.Empty,
-                    $"{sueltos.Count(c => c.IsRunning)}/{sueltos.Count}",
-                    string.Empty, string.Empty, string.Empty,
-                    EsCabecera: true, Corriendo: true, icono, color));
+            if (conCabecera)
+            {
+                filas.Add(CabeceraDeSueltos(sueltos, consumo, plegado));
             }
 
-            filas.AddRange(sueltos.Select(c => AFila(c, consumo, sangria: agrupados.Count > 0)));
+            if (!plegado)
+            {
+                filas.AddRange(sueltos.Select(c => AFila(c, consumo, sangria: conCabecera)));
+            }
         }
 
         Tabla.ItemsSource = filas;
+
+        if (elegida is not null && filas.FirstOrDefault(f => MismaFila(f, elegida)) is { } otraVez)
+        {
+            Tabla.SelectedItem = otraVez;
+            Tabla.ScrollIntoView(otraVez);
+        }
     }
 
+    /// <summary>Si dos filas de pintadas distintas muestran lo mismo: la misma cabecera o el mismo contenedor.</summary>
+    /// <param name="a">Una fila.</param>
+    /// <param name="b">La otra.</param>
+    /// <returns>Verdadero si son la misma cosa.</returns>
+    private static bool MismaFila(Fila a, Fila b) =>
+        a.EsCabecera == b.EsCabecera
+        && a.Proyecto == b.Proyecto
+        && a.Real == b.Real
+        && (a.EsCabecera || a.Real.Length > 0 || a.Nombre == b.Nombre);
+
+    /// <summary>Si el texto contiene lo buscado, sin distinguir mayúsculas; sin búsqueda, todo coincide.</summary>
+    /// <param name="texto">Donde se busca.</param>
+    /// <param name="buscado">Lo buscado.</param>
+    /// <returns>Verdadero si coincide.</returns>
+    public static bool Contiene(string? texto, string buscado) =>
+        buscado.Length == 0 || (texto?.Contains(buscado, StringComparison.OrdinalIgnoreCase) ?? false);
+
+    /// <summary>Si el contenedor coincide con lo buscado por servicio, nombre o imagen.</summary>
+    /// <param name="c">El contenedor.</param>
+    /// <param name="buscado">Lo buscado.</param>
+    /// <returns>Verdadero si coincide.</returns>
+    public static bool Coincide(ContainerInfo c, string buscado) =>
+        Contiene(c.ComposeService, buscado) || Contiene(c.Name, buscado) || Contiene(c.Image, buscado);
+
+    /// <summary>La cabecera de un stack: cuántos corren de los que tienen que correr, los trabajos terminados aparte, y el consumo sumado.</summary>
+    /// <param name="grupo">El stack.</param>
+    /// <param name="ruta">Los archivos según <c>docker compose ls</c>, si los informó.</param>
+    /// <param name="consumo">El consumo por contenedor; null mientras se mide.</param>
+    /// <param name="plegado">Si sus servicios están ocultos.</param>
+    /// <returns>La fila.</returns>
+    private Fila CabeceraDeStack(
+        GrupoProyecto grupo,
+        string? ruta,
+        IReadOnlyDictionary<string, ContainerUsage>? consumo,
+        bool plegado)
+    {
+        var terminados = grupo.Contenedores.Count(c => c.TerminoBien);
+        var enMarcha = grupo.Contenedores.Count(c => c.IsRunning);
+        var esperados = grupo.Contenedores.Count + grupo.ServiciosSinContenedor.Count - terminados;
+        var (icono, color) = EstiloDeGravedad(GravedadDeGrupo(grupo.Contenedores.Where(c => !c.TerminoBien)));
+        var (cpu, memoria) = ConsumoSumado(grupo.Contenedores, consumo);
+
+        var estado = $"{enMarcha} de {esperados} corriendo";
+
+        if (terminados > 0)
+        {
+            estado += terminados == 1 ? " · 1 terminado" : $" · {terminados} terminados";
+        }
+
+        return new Fila(
+            grupo.Nombre,
+            string.Empty,
+            estado,
+            cpu,
+            memoria,
+            string.Empty,
+            EsCabecera: true,
+            Corriendo: enMarcha > 0,
+            icono,
+            color,
+            Identidad: IconosDeLaInterfaz.Stack,
+            IdentidadConocida: true,
+            Proyecto: grupo.Nombre)
+        {
+            Pliegue = plegado ? IconosDeLaInterfaz.GrupoPlegado : IconosDeLaInterfaz.GrupoDesplegado,
+            AyudaDelNombre = AyudaDelStack(grupo, ruta),
+        };
+    }
+
+    /// <summary>La cabecera de los contenedores que no son de ningún stack.</summary>
+    /// <param name="sueltos">Los contenedores.</param>
+    /// <param name="consumo">El consumo por contenedor; null mientras se mide.</param>
+    /// <param name="plegado">Si están ocultos.</param>
+    /// <returns>La fila.</returns>
+    private Fila CabeceraDeSueltos(
+        IReadOnlyList<ContainerInfo> sueltos,
+        IReadOnlyDictionary<string, ContainerUsage>? consumo,
+        bool plegado)
+    {
+        var (icono, color) = EstiloDeGravedad(GravedadDeGrupo(sueltos.Where(c => !c.TerminoBien)));
+        var (cpu, memoria) = ConsumoSumado(sueltos, consumo);
+
+        return new Fila(
+            "Sin compose", string.Empty,
+            $"{sueltos.Count(c => c.IsRunning)} de {sueltos.Count} corriendo",
+            cpu, memoria, string.Empty,
+            EsCabecera: true, Corriendo: true, icono, color,
+            Identidad: IconosDeLaInterfaz.PanelDocker,
+            IdentidadConocida: false)
+        {
+            Pliegue = plegado ? IconosDeLaInterfaz.GrupoPlegado : IconosDeLaInterfaz.GrupoDesplegado,
+        };
+    }
+
+    /// <summary>Dónde vive el stack y con qué archivos se levantó, para la ayuda emergente de su nombre.</summary>
+    /// <param name="grupo">El stack.</param>
+    /// <param name="ruta">Los archivos según <c>docker compose ls</c>, si los informó.</param>
+    /// <returns>El texto, o null si el servidor no informa nada.</returns>
+    private static string? AyudaDelStack(GrupoProyecto grupo, string? ruta)
+    {
+        var lineas = new List<string>();
+
+        if (grupo.Contenedores.Select(c => c.ComposeWorkingDir).FirstOrDefault(d => d is not null) is { } directorio)
+        {
+            lineas.Add($"Directorio: {directorio}");
+        }
+
+        var archivos = ruta is { Length: > 0 }
+            ? ruta
+            : grupo.Contenedores.Select(c => c.ComposeConfigFiles).FirstOrDefault(a => a is not null);
+
+        if (archivos is not null)
+        {
+            lineas.Add($"Archivos: {string.Join(", ", ComposeParser.SepararArchivos(archivos))}");
+        }
+
+        lineas.Add("Doble clic: ficha del stack");
+
+        return string.Join(Environment.NewLine, lineas);
+    }
+
+    /// <summary>El CPU y la memoria sumados de los contenedores que corren.</summary>
+    /// <param name="contenedores">Los contenedores del grupo.</param>
+    /// <param name="consumo">El consumo por contenedor; null mientras se mide.</param>
+    /// <returns>Los dos textos: «…» mientras se mide y «—» si no corre ninguno.</returns>
+    private static (string Cpu, string Memoria) ConsumoSumado(
+        IEnumerable<ContainerInfo> contenedores,
+        IReadOnlyDictionary<string, ContainerUsage>? consumo)
+    {
+        var corriendo = contenedores.Where(c => c.IsRunning).ToList();
+
+        if (corriendo.Count == 0)
+        {
+            return ("—", "—");
+        }
+
+        if (consumo is null)
+        {
+            return ("…", "…");
+        }
+
+        var medidas = corriendo.Select(c => Buscar(consumo, c.Id)).OfType<ContainerUsage>().ToList();
+
+        return medidas.Count == 0
+            ? ("—", "—")
+            : ($"{medidas.Sum(m => m.CpuPercent):0.0}%", Tamano(medidas.Sum(m => m.MemoryBytes)));
+    }
+
+    /// <summary>El resumen del pie: cuántos contenedores corren y cuántos stacks hay.</summary>
+    /// <param name="todos">Los contenedores leídos.</param>
+    /// <param name="proyectos">Cuántos stacks hay.</param>
+    /// <returns>El texto.</returns>
     private static string Detalle(IReadOnlyList<ContainerInfo> todos, int proyectos)
     {
         var corriendo = todos.Count(c => c.IsRunning);
@@ -756,13 +1245,18 @@ public sealed class DockerPanel : PanelInventario
             : $"{corriendo} de {todos.Count} contenedores corriendo";
     }
 
+    /// <summary>Cuánto se corre el nombre de un servicio respecto de su stack.</summary>
+    private const double SangriaDeServicio = 20;
+
     /// <summary>Fila de un servicio declarado en el compose que nunca llegó a tener contenedor.</summary>
+    /// <param name="servicio">El nombre del servicio.</param>
+    /// <returns>La fila, colgando de su stack.</returns>
     private Fila FilaSinContenedor(string servicio)
     {
         var (icono, color) = EstiloDeGravedad(GravedadDeContenedor.Detenido);
 
         return new Fila(
-            $"    {servicio}",
+            servicio,
             string.Empty,
             "sin levantar",
             "—",
@@ -771,9 +1265,19 @@ public sealed class DockerPanel : PanelInventario
             EsCabecera: false,
             Corriendo: false,
             icono,
-            color);
+            color,
+            Identidad: IconosPorOmision.Desconocido)
+        {
+            Sangria = SangriaDeServicio,
+            AyudaDelEstado = "El compose lo declara, pero no hay ningún contenedor de este servicio.",
+        };
     }
 
+    /// <summary>La fila de un contenedor: un trabajo que terminó bien va en gris y no como detenido.</summary>
+    /// <param name="c">El contenedor.</param>
+    /// <param name="consumo">El consumo por contenedor; null mientras se mide.</param>
+    /// <param name="sangria">Si cuelga de una cabecera.</param>
+    /// <returns>La fila.</returns>
     private Fila AFila(
         ContainerInfo c,
         IReadOnlyDictionary<string, ContainerUsage>? consumo,
@@ -792,13 +1296,16 @@ public sealed class DockerPanel : PanelInventario
             ? "…"
             : medida is null ? "—" : Memoria(medida);
 
-        var (icono, color) = EstiloDeGravedad(c.Gravedad);
+        var (icono, color) = c.TerminoBien
+            ? (IconosDeLaInterfaz.Ok, (Brush)FindResource("TextoTenue"))
+            : EstiloDeGravedad(c.Gravedad);
         var producto = AplicacionesConocidas.Reconocer(c.Image);
+        var puertos = c.Puertos ?? [];
 
         return new Fila(
-            sangria ? $"    {etiqueta}" : etiqueta,
-            c.Image,
-            c.Status,
+            etiqueta,
+            ImagenCorta(c.Image),
+            c.TerminoBien ? "terminó bien" : c.Status,
             cpu,
             memoria,
             string.Join(", ", c.PublishedPorts),
@@ -810,11 +1317,107 @@ public sealed class DockerPanel : PanelInventario
                 ? IconosPorOmision.Desconocido
                 : IconosDeAplicacion.Glifo(producto),
             IdentidadConocida: producto is not null,
-            Real: c.Name);
+            Real: c.Name)
+        {
+            Sangria = sangria ? SangriaDeServicio : 0,
+            AyudaDelNombre = etiqueta == c.Name ? null : $"Contenedor: {c.Name}",
+            AyudaDelEstado = c.Status.Length > 0 ? c.Status : null,
+            AyudaDeLaImagen = c.Image.Length > 0 ? c.Image : null,
+            AyudaDePuertos = puertos.Count > 0
+                ? string.Join(Environment.NewLine, puertos.Select(DescribirPuerto))
+                : null,
+            TramosDePuertos = Tramos(puertos),
+        };
+    }
+
+    /// <summary>El nombre de la imagen sin registro ni organización, con la etiqueta, y el digest recortado.</summary>
+    /// <param name="imagen">La imagen como la da Docker, como <c>ghcr.io/org/app:v1</c> o <c>app@sha256:…</c>.</param>
+    /// <returns>Lo que va en la columna, como <c>app:v1</c>.</returns>
+    public static string ImagenCorta(string imagen)
+    {
+        var nombre = imagen[(imagen.LastIndexOf('/') + 1)..];
+        var digest = nombre.IndexOf("@sha256:", StringComparison.Ordinal);
+
+        if (digest >= 0)
+        {
+            var hash = nombre[(digest + "@sha256:".Length)..];
+            return $"{nombre[..digest]}@{hash[..Math.Min(12, hash.Length)]}";
+        }
+
+        return nombre.StartsWith("sha256:", StringComparison.Ordinal)
+            ? nombre["sha256:".Length..][..Math.Min(12, nombre.Length - "sha256:".Length)]
+            : nombre;
+    }
+
+    /// <summary>Un puerto como va en la columna: el del servidor y el del contenedor, y el protocolo si no es tcp.</summary>
+    /// <param name="p">El puerto.</param>
+    /// <returns>Como <c>8093→8080</c>, <c>80</c> o <c>443/udp</c>.</returns>
+    public static string PuertoCorto(PuertoDeContenedor p)
+    {
+        var barra = p.Interno.IndexOf('/');
+        var numero = barra < 0 ? p.Interno : p.Interno[..barra];
+        var protocolo = barra < 0 ? "tcp" : p.Interno[(barra + 1)..];
+
+        var texto = p.Publicado is null || p.Publicado == numero ? numero : $"{p.Publicado}→{numero}";
+
+        return protocolo == "tcp" ? texto : $"{texto}/{protocolo}";
+    }
+
+    /// <summary>Un puerto con su dirección y desde dónde se llega, para la ayuda emergente.</summary>
+    /// <param name="p">El puerto.</param>
+    /// <returns>Una línea.</returns>
+    public static string DescribirPuerto(PuertoDeContenedor p)
+    {
+        var direccion = p.Direccion ?? "0.0.0.0";
+        var donde = direccion.Contains(':', StringComparison.Ordinal)
+            ? $"[{direccion}]:{p.Publicado}"
+            : $"{direccion}:{p.Publicado}";
+
+        return p.Alcance switch
+        {
+            AlcanceDePuerto.Expuesto => $"Expuesto a la red: {donde} → {p.Interno}",
+            AlcanceDePuerto.Local => $"Sólo local: {donde} → {p.Interno}",
+            _ => $"Interno: {p.Interno}, sólo desde las redes de Docker",
+        };
+    }
+
+    /// <summary>Los puertos juntados por alcance, en el orden expuestos, locales e internos.</summary>
+    /// <param name="puertos">Los puertos del contenedor.</param>
+    /// <returns>Un tramo por alcance que tenga puertos.</returns>
+    private List<TramoDePuertos> Tramos(IReadOnlyList<PuertoDeContenedor> puertos) =>
+        TramosDe(puertos, clave => (Brush)FindResource(clave));
+
+    /// <summary>Los puertos juntados por alcance, en el orden expuestos, locales e internos.</summary>
+    /// <param name="puertos">Los puertos del contenedor.</param>
+    /// <param name="pincel">Resuelve la clave de un pincel del tema.</param>
+    /// <returns>Un tramo por alcance que tenga puertos.</returns>
+    internal static List<TramoDePuertos> TramosDe(
+        IReadOnlyList<PuertoDeContenedor> puertos, Func<string, Brush> pincel)
+    {
+        var tramos = new List<TramoDePuertos>();
+
+        void Agregar(AlcanceDePuerto alcance, string icono, string clave)
+        {
+            var deEste = puertos.Where(p => p.Alcance == alcance).Select(PuertoCorto).ToList();
+
+            if (deEste.Count > 0)
+            {
+                tramos.Add(new TramoDePuertos(icono, pincel(clave), string.Join(", ", deEste)));
+            }
+        }
+
+        Agregar(AlcanceDePuerto.Expuesto, IconosDeLaInterfaz.PuertoExpuesto, "IconoAzul");
+        Agregar(AlcanceDePuerto.Local, IconosDeLaInterfaz.PuertoLocal, "EstadoConectado");
+        Agregar(AlcanceDePuerto.Interno, IconosDeLaInterfaz.PuertoInterno, "TextoTenue");
+
+        return tramos;
     }
 
     // docker ps --no-trunc da el identificador de 64 caracteres y docker stats el de 12.
     /// <summary>Busca el consumo tolerando que los identificadores tengan largo distinto.</summary>
+    /// <param name="consumo">El consumo por identificador.</param>
+    /// <param name="id">El identificador del contenedor.</param>
+    /// <returns>El consumo, o null si no se midió.</returns>
     private static ContainerUsage? Buscar(
         IReadOnlyDictionary<string, ContainerUsage> consumo, string id)
     {
@@ -836,11 +1439,17 @@ public sealed class DockerPanel : PanelInventario
         return null;
     }
 
+    /// <summary>La memoria usada, con el porcentaje del límite si tiene.</summary>
+    /// <param name="u">El consumo del contenedor.</param>
+    /// <returns>Como «512 MiB · 12.5%».</returns>
     private static string Memoria(ContainerUsage u) =>
         u.MemoryLimitBytes > 0
             ? $"{Tamano(u.MemoryBytes)} · {u.MemoryPercent:0.0}%"
             : Tamano(u.MemoryBytes);
 
+    /// <summary>Una cantidad de bytes en la unidad binaria que la deja más corta.</summary>
+    /// <param name="bytes">La cantidad.</param>
+    /// <returns>Como «1.5 GiB».</returns>
     internal static string Tamano(long bytes)
     {
         string[] unidades = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -1749,5 +2358,467 @@ public sealed class RegistroDeProcesoSupervisado(
         }
 
         return _rutas;
+    }
+}
+
+/// <summary>El registro de todos los servicios de un stack: se lee con <c>docker compose logs</c> y se sigue con <c>logs -f</c>.</summary>
+/// <param name="control">Lee y sigue el registro.</param>
+/// <param name="destino">El stack, con los archivos con que se levantó.</param>
+[SupportedOSPlatform("windows")]
+public sealed class RegistroDelStack(ControlDeDocker control, DestinoDeCompose destino) : IFuenteDeRegistro
+{
+    /// <summary>Cuántas líneas por servicio se leen al abrir.</summary>
+    private const int LineasAlAbrir = 200;
+
+    /// <inheritdoc />
+    public string Titulo => $"Registro del stack {destino.Proyecto}";
+
+    /// <inheritdoc />
+    public string? PorQueNoSigue { get; private set; }
+
+    /// <inheritdoc />
+    public Task<InventoryResult<string>> LeerAsync(CancellationToken ct = default) =>
+        control.LeerRegistroDelStackAsync(destino, LineasAlAbrir, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ArchivoSeguido>> ArchivosAsync(CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<ArchivoSeguido>>([]);
+
+    /// <inheritdoc />
+    public async Task<IAsyncDisposable?> SeguirAsync(
+        Action<string> onLinea, Action<string?> onCerrado, CancellationToken ct = default)
+    {
+        if (!control.PuedeSeguirRegistro)
+        {
+            PorQueNoSigue =
+                "Esta sesión no tiene abierto el canal de registro en vivo: volvé a conectar la "
+                + "pestaña.";
+
+            return null;
+        }
+
+        return await control
+            .SeguirRegistroDelStackAsync(destino, onLinea, onCerrado, ct)
+            .ConfigureAwait(false);
+    }
+}
+
+/// <summary>Lo que Docker ocupa en el servidor: el disco de su raíz, imágenes, contenedores, volúmenes, redes y caché; en verde lo que se usa y en rojo lo que se podría liberar.</summary>
+[SupportedOSPlatform("windows")]
+public sealed class RecursosDeDockerPanel : PanelInventario
+{
+    /// <summary>Una fila de la tabla: la cabecera de una clase de recurso o un recurso.</summary>
+    /// <param name="Nombre">El nombre del recurso, o el de la clase con cuántos hay.</param>
+    /// <param name="Icono">La clave del icono de la clase.</param>
+    /// <param name="Estado">Si se usa, en palabras.</param>
+    /// <param name="IconoDelEstado">El glifo del estado; vacío para lo del sistema.</param>
+    /// <param name="Color">El pincel del estado.</param>
+    /// <param name="Tamano">Lo que ocupa, o una raya si Docker no lo informa.</param>
+    /// <param name="Detalle">Quién lo usa, desde cuándo o cuánto se puede liberar.</param>
+    /// <param name="EsCabecera">Si es la cabecera de una clase.</param>
+    /// <param name="Sangria">Cuánto se corre el nombre para colgar de su cabecera.</param>
+    public sealed record Fila(
+        string Nombre,
+        string Icono,
+        string Estado,
+        string IconoDelEstado,
+        Brush Color,
+        string Tamano,
+        string Detalle,
+        bool EsCabecera,
+        double Sangria);
+
+    /// <summary>Lo que se muestra de una clase: cuántos hay, cuántos sin uso, cuánto ocupan y cuánto se podría liberar.</summary>
+    /// <param name="Clase">La clase.</param>
+    /// <param name="Cantidad">Cuántos hay.</param>
+    /// <param name="SinUso">Cuántos no se usan; en los contenedores, los detenidos.</param>
+    /// <param name="Bytes">Lo que ocupan entre todos.</param>
+    /// <param name="Recuperable">Lo que se liberaría borrando lo que no se usa.</param>
+    public sealed record ResumenDeClase(ClaseDeRecurso Clase, int Cantidad, int SinUso, long Bytes, long Recuperable)
+    {
+        /// <summary>Si no hay nada sin usar ni nada que liberar.</summary>
+        public bool EstaBien => SinUso == 0 && Recuperable == 0;
+    }
+
+    /// <summary>Las clases en el orden en que se muestran.</summary>
+    private static readonly ClaseDeRecurso[] Clases =
+    [
+        ClaseDeRecurso.Imagen,
+        ClaseDeRecurso.Contenedor,
+        ClaseDeRecurso.Volumen,
+        ClaseDeRecurso.Red,
+        ClaseDeRecurso.Cache,
+    ];
+
+    private const double SangriaDeRecurso = 20;
+
+    private readonly ControlDeDocker _control;
+    private readonly WrapPanel _tarjetas = new();
+    private readonly TextBlock _fallas = new()
+    {
+        TextWrapping = TextWrapping.Wrap,
+        Margin = new Thickness(0, 0, 0, 8),
+        Visibility = Visibility.Collapsed,
+    };
+
+    /// <summary>Crea el panel con sus columnas y el lugar de las tarjetas de resumen.</summary>
+    /// <param name="control">Lee los recursos del servidor.</param>
+    public RecursosDeDockerPanel(ControlDeDocker control)
+        : base("Recursos de Docker")
+    {
+        _control = control;
+
+        ColumnaDeNombre();
+        ColumnaDeEstado();
+        Tabla.Columns.Add(new DataGridTextColumn
+        {
+            Header = "Tamaño",
+            Binding = new Binding(nameof(Fila.Tamano)),
+            Width = new DataGridLength(0.6, DataGridLengthUnitType.Star),
+        });
+        ColumnaDeDetalle();
+        EstiloDeFilas();
+
+        _fallas.SetResourceReference(TextBlock.ForegroundProperty, "Destructivo");
+        PonerBarra(new StackPanel { Children = { _tarjetas, _fallas } });
+    }
+
+    /// <summary>Vuelve a medir los recursos en el servidor.</summary>
+    /// <returns>Termina cuando las tarjetas y la tabla quedaron al día.</returns>
+    public override async Task RefrescarAsync()
+    {
+        InventoryResult<RecursosDeDocker> leido;
+
+        using (Trabajando("Midiendo imágenes, contenedores, volúmenes y redes…"))
+        {
+            leido = await _control.LeerRecursosAsync().ConfigureAwait(true);
+        }
+
+        if (!leido.Success || leido.Value is not { } recursos)
+        {
+            _tarjetas.Children.Clear();
+            _fallas.Visibility = Visibility.Collapsed;
+            MostrarError(leido.Error);
+            return;
+        }
+
+        Mostrar(recursos);
+    }
+
+    /// <summary>Junta lo que se muestra de una clase: los totales de Docker si los dio, y si no, la suma de lo leído.</summary>
+    /// <param name="clase">La clase.</param>
+    /// <param name="recursos">Lo leído.</param>
+    /// <returns>El resumen de la clase.</returns>
+    public static ResumenDeClase Resumir(ClaseDeRecurso clase, RecursosDeDocker recursos)
+    {
+        var deLaClase = recursos.Recursos.Where(r => r.Clase == clase).ToList();
+        var total = recursos.Totales.FirstOrDefault(t => t.Clase == clase);
+
+        return new ResumenDeClase(
+            clase,
+            total?.Cantidad ?? deLaClase.Count,
+            deLaClase.Count(r => r.Uso == UsoDeRecurso.SinUso),
+            total?.Bytes ?? deLaClase.Sum(r => r.Bytes ?? 0),
+            total?.Recuperable ?? 0);
+    }
+
+    /// <summary>Los recursos de una clase en el orden en que se muestran: lo que no se usa, después lo que se usa de mayor a menor, y al final lo del sistema.</summary>
+    /// <param name="recursos">Todos los recursos.</param>
+    /// <param name="clase">La clase.</param>
+    /// <returns>Los de la clase, ordenados.</returns>
+    public static IEnumerable<RecursoDeDocker> EnOrden(IEnumerable<RecursoDeDocker> recursos, ClaseDeRecurso clase) =>
+        recursos
+            .Where(r => r.Clase == clase)
+            .OrderBy(r => r.Uso switch
+            {
+                UsoDeRecurso.SinUso => 0,
+                UsoDeRecurso.EnUso => 1,
+                _ => 2,
+            })
+            .ThenByDescending(r => r.Bytes ?? -1)
+            .ThenBy(r => r.Nombre, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Cómo se dice el uso de un recurso según su clase.</summary>
+    /// <param name="clase">La clase.</param>
+    /// <param name="uso">El uso.</param>
+    /// <returns>Como «corriendo», «detenido», «en uso», «sin uso» o «del sistema».</returns>
+    public static string EstadoDe(ClaseDeRecurso clase, UsoDeRecurso uso) => (clase, uso) switch
+    {
+        (_, UsoDeRecurso.Sistema) => "del sistema",
+        (ClaseDeRecurso.Contenedor, UsoDeRecurso.EnUso) => "corriendo",
+        (ClaseDeRecurso.Contenedor, _) => "detenido",
+        (_, UsoDeRecurso.EnUso) => "en uso",
+        _ => "sin uso",
+    };
+
+    /// <summary>El estado de una clase entera en pocas palabras.</summary>
+    /// <param name="resumen">El resumen de la clase.</param>
+    /// <returns>Como «todo en uso», «3 sin uso» o «2 detenidos».</returns>
+    public static string EstadoDeClase(ResumenDeClase resumen) => resumen switch
+    {
+        { SinUso: > 0, Clase: ClaseDeRecurso.Contenedor } => $"{resumen.SinUso} detenido(s)",
+        { SinUso: > 0 } => $"{resumen.SinUso} sin uso",
+        { Recuperable: > 0 } => "se puede liberar",
+        _ => "todo en uso",
+    };
+
+    /// <summary>El nombre de una clase en plural.</summary>
+    /// <param name="clase">La clase.</param>
+    /// <returns>Como «Imágenes».</returns>
+    private static string TituloDe(ClaseDeRecurso clase) => clase switch
+    {
+        ClaseDeRecurso.Imagen => "Imágenes",
+        ClaseDeRecurso.Contenedor => "Contenedores",
+        ClaseDeRecurso.Volumen => "Volúmenes",
+        ClaseDeRecurso.Red => "Redes",
+        _ => "Caché de compilación",
+    };
+
+    /// <summary>El icono de una clase.</summary>
+    /// <param name="clase">La clase.</param>
+    /// <returns>La clave del icono.</returns>
+    private static string IconoDe(ClaseDeRecurso clase) => clase switch
+    {
+        ClaseDeRecurso.Imagen => IconosDeLaInterfaz.ImagenDeDocker,
+        ClaseDeRecurso.Contenedor => IconosDeLaInterfaz.ContenedorDeDocker,
+        ClaseDeRecurso.Volumen => IconosDeLaInterfaz.VolumenDeDocker,
+        ClaseDeRecurso.Red => IconosDeLaInterfaz.RedDeDocker,
+        _ => IconosDeLaInterfaz.CacheDeDocker,
+    };
+
+    /// <summary>El glifo y el pincel de un uso, ya resueltos contra el tema.</summary>
+    /// <param name="uso">El uso.</param>
+    /// <returns>Verde si se usa, rojo si no, tenue si es del sistema.</returns>
+    private (string Icono, Brush Color) EstiloDe(UsoDeRecurso uso) => uso switch
+    {
+        UsoDeRecurso.EnUso => (IconosDeLaInterfaz.Ok, (Brush)FindResource("EstadoConectado")),
+        UsoDeRecurso.SinUso => (IconosDeLaInterfaz.Alerta, (Brush)FindResource("EstadoError")),
+        _ => (string.Empty, (Brush)FindResource("TextoTenue")),
+    };
+
+    /// <summary>Pinta las tarjetas, las fallas, la tabla y el resumen.</summary>
+    /// <param name="recursos">Lo leído.</param>
+    private void Mostrar(RecursosDeDocker recursos)
+    {
+        var resumenes = Clases.Select(c => Resumir(c, recursos)).ToList();
+
+        _tarjetas.Children.Clear();
+
+        if (recursos.Disco is { } disco)
+        {
+            _tarjetas.Children.Add(TarjetaDelDisco(disco));
+        }
+
+        foreach (var resumen in resumenes.Where(r => r.Clase != ClaseDeRecurso.Cache || r.Cantidad > 0))
+        {
+            _tarjetas.Children.Add(TarjetaDeClase(resumen));
+        }
+
+        _fallas.Text = string.Join(Environment.NewLine, recursos.Fallas);
+        _fallas.Visibility = recursos.Fallas.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        Tabla.ItemsSource = Filas(recursos, resumenes);
+
+        var liberable = resumenes.Sum(r => r.Recuperable);
+
+        MostrarResumen(string.Join("  ·  ", resumenes
+                .Where(r => r.Cantidad > 0)
+                .Select(r => $"{r.Cantidad} {TituloDe(r.Clase).ToLowerInvariant()}"))
+            + (liberable > 0 ? $"  ·  se podrían liberar {DockerPanel.Tamano(liberable)}" : string.Empty));
+    }
+
+    /// <summary>Las filas de la tabla: por clase, una cabecera con el total y sus recursos debajo; la caché va sólo con la cabecera.</summary>
+    /// <param name="recursos">Lo leído.</param>
+    /// <param name="resumenes">El resumen de cada clase, en el orden en que se muestran.</param>
+    /// <returns>Las filas.</returns>
+    private List<Fila> Filas(RecursosDeDocker recursos, IReadOnlyList<ResumenDeClase> resumenes)
+    {
+        var filas = new List<Fila>();
+
+        foreach (var resumen in resumenes.Where(r => r.Cantidad > 0))
+        {
+            var (iconoDeClase, colorDeClase) = EstiloDe(resumen.EstaBien ? UsoDeRecurso.EnUso : UsoDeRecurso.SinUso);
+
+            filas.Add(new Fila(
+                $"{TituloDe(resumen.Clase)} ({resumen.Cantidad})",
+                IconoDe(resumen.Clase),
+                EstadoDeClase(resumen),
+                iconoDeClase,
+                colorDeClase,
+                resumen.Clase == ClaseDeRecurso.Red ? string.Empty : DockerPanel.Tamano(resumen.Bytes),
+                resumen.Recuperable > 0 ? $"se pueden liberar {DockerPanel.Tamano(resumen.Recuperable)}" : string.Empty,
+                EsCabecera: true,
+                Sangria: 0));
+
+            foreach (var recurso in EnOrden(recursos.Recursos, resumen.Clase))
+            {
+                var (icono, color) = EstiloDe(recurso.Uso);
+
+                filas.Add(new Fila(
+                    recurso.Nombre,
+                    IconoDe(recurso.Clase),
+                    EstadoDe(recurso.Clase, recurso.Uso),
+                    icono,
+                    color,
+                    recurso.Bytes is { } bytes ? DockerPanel.Tamano(bytes) : "—",
+                    recurso.Detalle,
+                    EsCabecera: false,
+                    Sangria: SangriaDeRecurso));
+            }
+        }
+
+        return filas;
+    }
+
+    /// <summary>La tarjeta del disco de Docker, con el color del nivel de uso.</summary>
+    /// <param name="disco">El disco.</param>
+    /// <returns>La tarjeta.</returns>
+    private Border TarjetaDelDisco(EspacioDeDocker disco)
+    {
+        var color = (Brush)FindResource(CafManagerConection.Monitoring.NivelDeUso.DePorcentaje(disco.Porcentaje) switch
+        {
+            CafManagerConection.Monitoring.NivelDeMedida.Critico => "MedidaCritica",
+            CafManagerConection.Monitoring.NivelDeMedida.Advertencia => "MedidaAdvertencia",
+            _ => "EstadoConectado",
+        });
+
+        return Tarjeta(
+            IconosDeLaInterfaz.DiscoDeDocker,
+            "Disco de Docker",
+            $"{disco.Porcentaje:0} %",
+            $"{DockerPanel.Tamano(disco.Usado)} de {DockerPanel.Tamano(disco.Total)} · libres {DockerPanel.Tamano(disco.Libre)}",
+            color,
+            $"Sistema de archivos de {disco.Raiz}");
+    }
+
+    /// <summary>La tarjeta de una clase: verde si todo se usa, roja si hay algo sin usar o para liberar.</summary>
+    /// <param name="resumen">El resumen de la clase.</param>
+    /// <returns>La tarjeta.</returns>
+    private Border TarjetaDeClase(ResumenDeClase resumen)
+    {
+        var (_, color) = EstiloDe(resumen.EstaBien ? UsoDeRecurso.EnUso : UsoDeRecurso.SinUso);
+
+        var detalle = $"{resumen.Cantidad} · {EstadoDeClase(resumen)}"
+                      + (resumen.Recuperable > 0 ? $" · se liberan {DockerPanel.Tamano(resumen.Recuperable)}" : string.Empty);
+
+        return Tarjeta(
+            IconoDe(resumen.Clase),
+            TituloDe(resumen.Clase),
+            resumen.Clase == ClaseDeRecurso.Red ? $"{resumen.Cantidad}" : DockerPanel.Tamano(resumen.Bytes),
+            detalle,
+            color,
+            null);
+    }
+
+    /// <summary>Una tarjeta de resumen con el borde izquierdo del color de su estado.</summary>
+    /// <param name="icono">La clave del icono.</param>
+    /// <param name="titulo">De qué es.</param>
+    /// <param name="valor">La cifra principal.</param>
+    /// <param name="detalle">La línea de abajo.</param>
+    /// <param name="color">El color del estado.</param>
+    /// <param name="ayuda">La ayuda emergente, o null.</param>
+    /// <returns>La tarjeta.</returns>
+    private Border Tarjeta(string icono, string titulo, string valor, string detalle, Brush color, string? ayuda)
+    {
+        var tenue = (Style)FindResource("Tenue");
+
+        var encabezado = new StackPanel { Orientation = Orientation.Horizontal };
+        encabezado.Children.Add(new IconoVectorial
+        {
+            Clave = icono,
+            Tamano = 14,
+            Pincel = color,
+            Margin = new Thickness(0, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        encabezado.Children.Add(new TextBlock { Text = titulo, Style = tenue, VerticalAlignment = VerticalAlignment.Center });
+
+        var cifra = new TextBlock
+        {
+            Text = valor,
+            FontSize = 18,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 4, 0, 2),
+        };
+        cifra.SetResourceReference(TextBlock.ForegroundProperty, "Texto");
+
+        var tarjeta = new Border
+        {
+            Child = new StackPanel
+            {
+                Children =
+                {
+                    encabezado,
+                    cifra,
+                    new TextBlock { Text = detalle, Style = tenue, TextWrapping = TextWrapping.Wrap },
+                },
+            },
+            BorderBrush = color,
+            BorderThickness = new Thickness(4, 0, 0, 0),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(10, 8, 10, 8),
+            Margin = new Thickness(0, 0, 8, 8),
+            Width = 210,
+            ToolTip = ayuda,
+        };
+
+        tarjeta.SetResourceReference(Border.BackgroundProperty, "Apagado");
+        return tarjeta;
+    }
+
+    /// <summary>Columna del nombre: sangría en los recursos, icono de la clase y el nombre entero en la ayuda emergente si no entra.</summary>
+    private void ColumnaDeNombre()
+    {
+        var sangria = new FrameworkElementFactory(typeof(FrameworkElement));
+        sangria.SetBinding(FrameworkElement.WidthProperty, new Binding(nameof(Fila.Sangria)));
+
+        var icono = IconoDeCelda(
+            nameof(Fila.Icono),
+            new Binding(nameof(Fila.EsCabecera)) { Converter = new PincelDelEnfasis() });
+
+        ColumnaConPlantilla("Nombre", CeldaDeNombre([sangria, icono], nameof(Fila.Nombre)), 1.6);
+    }
+
+    /// <summary>Columna del estado: el glifo y el texto con el color del uso.</summary>
+    private void ColumnaDeEstado()
+    {
+        var fila = new FrameworkElementFactory(typeof(StackPanel));
+        fila.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+        fila.AppendChild(IconoDeCelda(nameof(Fila.IconoDelEstado), new Binding(nameof(Fila.Color))));
+
+        var texto = TextoDeCelda(nameof(Fila.Estado));
+        texto.SetBinding(TextBlock.ForegroundProperty, new Binding(nameof(Fila.Color)));
+        fila.AppendChild(texto);
+
+        ColumnaConPlantilla("Estado", fila, 0.8);
+    }
+
+    /// <summary>Columna del detalle, en texto tenue y con la línea entera en la ayuda emergente.</summary>
+    private void ColumnaDeDetalle()
+    {
+        var texto = TextoDeCelda(nameof(Fila.Detalle));
+        texto.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(Fila.Detalle)));
+        texto.SetResourceReference(TextBlock.ForegroundProperty, "TextoTenue");
+
+        ColumnaConPlantilla("Detalle", texto, 2.0);
+    }
+
+    /// <summary>Las cabeceras de clase en negrita sobre una franja, como las de stack del panel de contenedores.</summary>
+    private void EstiloDeFilas()
+    {
+        var estilo = new Style(typeof(DataGridRow), (Style)FindResource(typeof(DataGridRow)));
+
+        var cabecera = new DataTrigger { Binding = new Binding(nameof(Fila.EsCabecera)), Value = true };
+        cabecera.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.SemiBold));
+        estilo.Triggers.Add(cabecera);
+
+        var franja = new MultiDataTrigger();
+        franja.Conditions.Add(new Condition(new Binding(nameof(Fila.EsCabecera)), true));
+        franja.Conditions.Add(new Condition(
+            new Binding(nameof(DataGridRow.IsSelected)) { RelativeSource = RelativeSource.Self }, false));
+        franja.Setters.Add(new Setter(BackgroundProperty, new DynamicResourceExtension("Apagado")));
+        estilo.Triggers.Add(franja);
+
+        Tabla.RowStyle = estilo;
     }
 }

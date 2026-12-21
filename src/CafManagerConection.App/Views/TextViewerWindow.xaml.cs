@@ -27,16 +27,21 @@ public partial class TextViewerWindow : Window
     private bool _enVivo;
     private bool _enCurso;
 
-    private TextViewerWindow(string titulo, string contenido, bool resaltarNginx = true)
+    /// <summary>Crea el visor con el texto ya puesto, coloreado o tal cual.</summary>
+    /// <param name="titulo">El título.</param>
+    /// <param name="contenido">El texto.</param>
+    /// <param name="resaltador">Parte el texto en tramos para colorearlo; null para mostrarlo tal cual.</param>
+    private TextViewerWindow(
+        string titulo, string contenido, Func<string?, IReadOnlyList<TramoResaltado>>? resaltador)
     {
         InitializeComponent();
 
         Title = titulo;
         _original = contenido ?? string.Empty;
 
-        if (resaltarNginx)
+        if (resaltador is not null)
         {
-            MostrarComoCodigo();
+            MostrarComoCodigo(resaltador);
         }
         else
         {
@@ -55,10 +60,12 @@ public partial class TextViewerWindow : Window
     /// <summary>Si el texto está en la caja de salida y no en el documento resaltado.</summary>
     private bool EsSalida => _salida.Visibility == Visibility.Visible;
 
-    private void MostrarComoCodigo()
+    /// <summary>Muestra el texto coloreado según los tramos que da el resaltador.</summary>
+    /// <param name="resaltador">Parte el texto en tramos.</param>
+    private void MostrarComoCodigo(Func<string?, IReadOnlyList<TramoResaltado>> resaltador)
     {
         var parrafo = new Paragraph { Margin = new Thickness(0) };
-        var tramos = ResaltadorDeNginx.Analizar(_original);
+        var tramos = resaltador(_original);
 
         if (tramos.Count == 0)
         {
@@ -211,7 +218,7 @@ public partial class TextViewerWindow : Window
     /// <param name="titulo">El título.</param>
     /// <param name="contenido">El texto de la configuración.</param>
     public static void Mostrar(Window owner, string titulo, string contenido) =>
-        new TextViewerWindow(titulo, contenido) { Owner = owner }.ShowDialog();
+        new TextViewerWindow(titulo, contenido, ResaltadorDeNginx.Analizar) { Owner = owner }.ShowDialog();
 
     /// <summary>Muestra la salida de un comando tal como llegó, sin resaltado, y la deja al final.</summary>
     /// <param name="owner">La ventana dueña.</param>
@@ -219,12 +226,19 @@ public partial class TextViewerWindow : Window
     /// <param name="salida">La salida entera.</param>
     public static void MostrarSalida(Window owner, string titulo, string salida)
     {
-        var ventana = new TextViewerWindow(titulo, salida, resaltarNginx: false) { Owner = owner };
+        var ventana = new TextViewerWindow(titulo, salida, resaltador: null) { Owner = owner };
 
         // Lo que importa de un pull o un up es cómo terminó, y eso está abajo.
         ventana.Loaded += (_, _) => ventana._salida.ScrollToEnd();
         ventana.ShowDialog();
     }
+
+    /// <summary>Muestra un archivo YAML, como un docker-compose.yml, coloreado y desde el comienzo.</summary>
+    /// <param name="owner">La ventana dueña.</param>
+    /// <param name="titulo">El título.</param>
+    /// <param name="contenido">El texto del archivo.</param>
+    public static void MostrarArchivo(Window owner, string titulo, string contenido) =>
+        new TextViewerWindow(titulo, contenido, ResaltadorDeYaml.Analizar) { Owner = owner }.ShowDialog();
 
     /// <summary>Abre el visor sin bloquear, para ir mostrando la salida de un comando mientras corre.</summary>
     /// <param name="owner">La ventana dueña.</param>
@@ -233,7 +247,7 @@ public partial class TextViewerWindow : Window
     /// <returns>El visor abierto, para pasarle las líneas con <see cref="Agregar"/> y el final con <see cref="Terminar"/>.</returns>
     public static TextViewerWindow AbrirEnVivo(Window owner, string titulo, Action alCancelar)
     {
-        var ventana = new TextViewerWindow(titulo, string.Empty, resaltarNginx: false)
+        var ventana = new TextViewerWindow(titulo, string.Empty, resaltador: null)
         {
             Owner = owner,
             _alCancelar = alCancelar,

@@ -546,6 +546,116 @@ public sealed class AccionesDeComposeTests
         Assert.Contains("Cannot connect", r.Error, StringComparison.Ordinal);
     }
 
+    private const string LineaDelStack = """
+        ["abc","/miapp-api-1","ghcr.io/org/api:v1.2","running","healthy","2026-12-20T10:00:00.123456789Z","0001-01-01T00:00:00Z",0,2,"unless-stopped","api","/srv/miapp","/srv/miapp/compose.yaml","","5.1.4","migrate:service_completed_successfully:false,db:service_healthy:true","https://example.org/org/api","1.2.0","0123456789abcdef",["miapp_default","miapp_interna",null],{"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"8093"},{"HostIp":"::","HostPort":"8093"}],"9090/tcp":[{"HostIp":"127.0.0.1","HostPort":"9090"}],"80/tcp":null}]
+        ["def","/miapp-migrate-1","ghcr.io/org/api:v1.2","exited",null,"2026-12-20T09:59:00Z","2026-12-20T09:59:30Z",0,0,"no","migrate","/srv/miapp","/srv/miapp/compose.yaml","","5.1.4","","","","",["miapp_default",null],{}]
+        """;
+
+    [Fact]
+    public async Task Leer_el_stack_trae_estado_dependencias_redes_puertos_y_origen()
+    {
+        var control = new ControlDeDocker(new RunnerFalso(salida: LineaDelStack));
+
+        var r = await control.LeerStackAsync("miapp");
+
+        Assert.True(r.Success);
+        Assert.Equal(["api", "migrate"], r.Value!.Select(s => s.Servicio));
+
+        var api = r.Value![0];
+        Assert.Equal("miapp-api-1", api.Contenedor.Name);
+        Assert.Equal("healthy", api.Salud);
+        Assert.Equal(2, api.Reinicios);
+        Assert.Equal("unless-stopped", api.Politica);
+        Assert.Equal("5.1.4", api.VersionDeCompose);
+        Assert.Equal([("migrate", "service_completed_successfully"), ("db", "service_healthy")], api.Dependencias);
+        Assert.Equal(["miapp_default", "miapp_interna"], api.Redes);
+        Assert.Equal("https://example.org/org/api", api.OrigenDeImagen);
+        Assert.Equal("/srv/miapp", api.Contenedor.ComposeWorkingDir);
+        Assert.Null(api.Hasta);
+        Assert.Equal(
+            [
+                new PuertoDeContenedor(AlcanceDePuerto.Expuesto, "0.0.0.0", "8093", "8080/tcp"),
+                new PuertoDeContenedor(AlcanceDePuerto.Local, "127.0.0.1", "9090", "9090/tcp"),
+                new PuertoDeContenedor(AlcanceDePuerto.Interno, null, null, "80/tcp"),
+            ],
+            api.Contenedor.Puertos!.OrderBy(p => p.Alcance));
+
+        var migrate = r.Value[1];
+        Assert.True(migrate.Contenedor.TerminoBien);
+        Assert.Null(migrate.Politica);
+        Assert.NotNull(migrate.Hasta);
+        Assert.Empty(migrate.Dependencias);
+    }
+
+    [Fact]
+    public async Task Leer_el_stack_no_pide_las_variables_de_entorno()
+    {
+        var runner = new RunnerFalso(salida: string.Empty);
+        var control = new ControlDeDocker(runner);
+
+        await control.LeerStackAsync("miapp");
+
+        var llamada = Assert.Single(runner.Llamadas);
+        Assert.Contains("docker inspect --format", llamada.Comando, StringComparison.Ordinal);
+        Assert.DoesNotContain(".Env", llamada.Comando, StringComparison.Ordinal);
+        Assert.DoesNotContain("{{json .Config}}", llamada.Comando, StringComparison.Ordinal);
+    }
+
+    /// <summary>Docker corta el inspect entero con «map has no entry for key "Health"» si se pide con punto un campo que el contenedor no tiene.</summary>
+    [Fact]
+    public async Task Leer_el_stack_pide_la_salud_sin_cortar_a_los_que_no_tienen_chequeo()
+    {
+        var runner = new RunnerFalso(salida: string.Empty);
+        var control = new ControlDeDocker(runner);
+
+        await control.LeerStackAsync("miapp");
+
+        var comando = Assert.Single(runner.Llamadas).Comando;
+        Assert.DoesNotContain(".State.Health", comando, StringComparison.Ordinal);
+        Assert.Contains("{{with index .State \"Health\"}}", comando, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Un_nombre_raro_no_llega_a_leer_el_stack()
+    {
+        var runner = new RunnerFalso();
+        var control = new ControlDeDocker(runner);
+
+        var r = await control.LeerStackAsync("miapp; reboot");
+
+        Assert.False(r.Success);
+        Assert.Empty(runner.Llamadas);
+    }
+
+    [Fact]
+    public async Task Ver_el_compose_lee_sus_archivos_y_no_los_de_entorno()
+    {
+        var runner = new RunnerFalso(salida: "services: {}");
+        var control = new ControlDeDocker(runner);
+        var destino = new DestinoDeCompose(
+            "miapp", ["/srv/miapp/compose.yaml", "/srv/miapp/compose prod.yaml"], "/srv/miapp", ["/srv/miapp/.env"]);
+
+        var r = await control.LeerArchivosDeComposeAsync(destino);
+
+        Assert.True(r.Success);
+        var llamada = Assert.Single(runner.Llamadas);
+        Assert.Equal("tail -n +1 -- '/srv/miapp/compose.yaml' '/srv/miapp/compose prod.yaml'", llamada.Comando);
+    }
+
+    [Fact]
+    public async Task El_registro_del_stack_usa_los_mismos_archivos_con_que_se_levanto()
+    {
+        var runner = new RunnerFalso(salida: "api-1  | listo");
+        var control = new ControlDeDocker(runner);
+        var destino = new DestinoDeCompose("miapp", ["/srv/miapp/compose.yaml"], "/srv/miapp");
+
+        await control.LeerRegistroDelStackAsync(destino, 200);
+
+        var llamada = Assert.Single(runner.Llamadas);
+        Assert.StartsWith(ComandosDeCompose.Prefijo(destino), llamada.Comando, StringComparison.Ordinal);
+        Assert.EndsWith(" logs --tail 200 2>&1", llamada.Comando, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Un_nombre_raro_no_llega_a_docker_inspect()
     {
@@ -586,6 +696,64 @@ public sealed class AccionesDeComposeTests
 
         Assert.Equal(DesenlaceDeCompose.NoSeEjecuto, r.Desenlace);
         Assert.Contains("no está en este servidor", r.Texto, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(AccionDeCompose.Stop, "stop")]
+    [InlineData(AccionDeCompose.Start, "start")]
+    [InlineData(AccionDeCompose.Restart, "restart")]
+    public void Detener_iniciar_y_reiniciar_usan_los_mismos_archivos_sin_bajar_ni_recrear(
+        AccionDeCompose accion, string verbo)
+    {
+        var guion = ComandosDeCompose.Armar(accion, Simple);
+
+        Assert.Equal(verbo, ComandosDeCompose.Verbo(accion));
+        Assert.Contains($"-f '/srv/miapp/compose.yaml' {verbo} 2>&1", guion, StringComparison.Ordinal);
+        Assert.DoesNotContain(" pull", guion, StringComparison.Ordinal);
+        Assert.DoesNotContain(" up -d", guion, StringComparison.Ordinal);
+        Assert.DoesNotContain(" down", guion, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Leer_los_recursos_es_una_sola_llamada_con_tiempo_para_medir_los_volumenes()
+    {
+        var runner = new RunnerFalso(salida: "cmc:redes\n{\"Driver\":\"bridge\",\"Name\":\"bridge\"}");
+        var control = new ControlDeDocker(runner, timeoutSeconds: 10);
+
+        var leido = await control.LeerRecursosAsync();
+
+        var llamada = Assert.Single(runner.Llamadas);
+        Assert.True(llamada.ConSudo);
+        Assert.Equal(60, llamada.Tiempo);
+        Assert.Equal(RecursosDeDockerParser.Guion, llamada.Comando);
+        Assert.True(leido.Success);
+        Assert.Single(leido.Value!.Recursos);
+    }
+
+    [Fact]
+    public async Task Leer_los_recursos_no_inspecciona_contenedores_ni_borra_nada()
+    {
+        var runner = new RunnerFalso(salida: string.Empty);
+        var control = new ControlDeDocker(runner);
+
+        await control.LeerRecursosAsync();
+
+        var comando = Assert.Single(runner.Llamadas).Comando;
+        Assert.DoesNotContain("inspect", comando, StringComparison.Ordinal);
+        Assert.DoesNotContain("prune", comando, StringComparison.Ordinal);
+        Assert.DoesNotContain(" rm ", comando, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Si_docker_no_contesto_nada_los_recursos_fallan_con_su_error()
+    {
+        var runner = new RunnerFalso(exito: false, salida: string.Empty, error: "Cannot connect to the Docker daemon");
+        var control = new ControlDeDocker(runner);
+
+        var leido = await control.LeerRecursosAsync();
+
+        Assert.False(leido.Success);
+        Assert.Equal("Cannot connect to the Docker daemon", leido.Error);
     }
 }
 

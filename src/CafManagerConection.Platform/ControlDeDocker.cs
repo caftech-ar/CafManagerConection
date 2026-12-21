@@ -236,6 +236,346 @@ public sealed class ControlDeDocker
         return contenedores;
     }
 
+    /// <summary>Los contenedores del stack con estado, salud, dependencias, redes, puertos y origen de la imagen, leídos con <c>docker inspect</c>.</summary>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>Los servicios ordenados por nombre, o el error si Docker no contestó.</returns>
+    public async Task<InventoryResult<IReadOnlyList<ServicioDelStack>>> LeerStackAsync(
+        string proyecto, CancellationToken ct = default)
+    {
+        if (!EsNombreValido(proyecto))
+        {
+            return InventoryResult<IReadOnlyList<ServicioDelStack>>.Fail(
+                $"«{proyecto}» no parece un nombre de proyecto compose.");
+        }
+
+        var filtro = ShellPosix.EntreComillas($"label=com.docker.compose.project={proyecto}");
+
+        var guion = $"ids=$(docker ps -aq --filter {filtro})\n"
+                    + "if [ -n \"$ids\" ]; then docker inspect --format "
+                    + ShellPosix.EntreComillas(FormatoDelStack)
+                    + " $ids; fi";
+
+        var (ok, salida, error) = await _runner
+            .RunWithSudoAsync(guion, _timeout, ct).ConfigureAwait(false);
+
+        if (!ok)
+        {
+            return InventoryResult<IReadOnlyList<ServicioDelStack>>.Fail(
+                string.IsNullOrWhiteSpace(error)
+                    ? $"Docker no contestó al leer los contenedores de «{proyecto}»."
+                    : error.Trim());
+        }
+
+        return InventoryResult<IReadOnlyList<ServicioDelStack>>.Ok(LeerServicios(proyecto, salida));
+    }
+
+    /// <summary>Tiempo límite de la lectura de recursos: <c>docker system df -v</c> mide cada volumen y con muchos tarda.</summary>
+    private const int TiempoLimiteDeRecursosSegundos = 60;
+
+    /// <summary>El disco de Docker, sus imágenes, contenedores, volúmenes, redes y caché, con cuánto ocupa y si están en uso.</summary>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>Lo que se pudo leer, con una falla por cada parte que no; el error si Docker no contestó nada.</returns>
+    public async Task<InventoryResult<RecursosDeDocker>> LeerRecursosAsync(CancellationToken ct = default)
+    {
+        var (ok, salida, error) = await _runner
+            .RunWithSudoAsync(RecursosDeDockerParser.Guion, Math.Max(_timeout, TiempoLimiteDeRecursosSegundos), ct)
+            .ConfigureAwait(false);
+
+        var recursos = RecursosDeDockerParser.Parse(salida, error);
+
+        if (!ok && recursos.Disco is null && recursos.Recursos.Count == 0 && recursos.Totales.Count == 0)
+        {
+            return InventoryResult<RecursosDeDocker>.Fail(
+                string.IsNullOrWhiteSpace(error) ? "Docker no contestó al leer los recursos." : error.Trim());
+        }
+
+        return InventoryResult<RecursosDeDocker>.Ok(recursos);
+    }
+
+    /// <summary>El texto de una etiqueta del contenedor como valor JSON del arreglo de <see cref="FormatoDelStack"/>.</summary>
+    /// <param name="clave">La etiqueta.</param>
+    /// <returns>El tramo de plantilla, con la coma que lo separa del anterior.</returns>
+    private static string Etiqueta(string clave) =>
+        ",{{json (index .Config.Labels \"" + clave + "\")}}";
+
+    // Sólo campos y etiquetas puntuales: Config.Env lleva contraseñas y la traza guarda la salida.
+    private static readonly string FormatoDelStack =
+        "[{{json .Id}},{{json .Name}},{{json .Config.Image}},{{json .State.Status}}"
+        + ",{{with index .State \"Health\"}}{{json .Status}}{{else}}null{{end}}"
+        + ",{{json .State.StartedAt}},{{json .State.FinishedAt}},{{json .State.ExitCode}}"
+        + ",{{json .RestartCount}},{{json .HostConfig.RestartPolicy.Name}}"
+        + Etiqueta("com.docker.compose.service")
+        + Etiqueta("com.docker.compose.project.working_dir")
+        + Etiqueta("com.docker.compose.project.config_files")
+        + Etiqueta("com.docker.compose.project.environment_file")
+        + Etiqueta("com.docker.compose.version")
+        + Etiqueta("com.docker.compose.depends_on")
+        + Etiqueta("org.opencontainers.image.source")
+        + Etiqueta("org.opencontainers.image.version")
+        + Etiqueta("org.opencontainers.image.revision")
+        + ",[{{range $red, $conf := .NetworkSettings.Networks}}{{json $red}},{{end}}null]"
+        + ",{{json .NetworkSettings.Ports}}]";
+
+    /// <summary>Los servicios del stack desde la salida de <see cref="FormatoDelStack"/>.</summary>
+    /// <param name="proyecto">El proyecto al que pertenecen todos.</param>
+    /// <param name="salida">Una línea por contenedor; las que no son un arreglo de 21 valores se descartan.</param>
+    /// <returns>Los servicios ordenados por nombre.</returns>
+    internal static IReadOnlyList<ServicioDelStack> LeerServicios(string proyecto, string salida)
+    {
+        var servicios = new List<ServicioDelStack>();
+
+        foreach (var linea in salida.ReplaceLineEndings("\n").Split('\n'))
+        {
+            if (LeerServicio(proyecto, linea.Trim()) is { } servicio)
+            {
+                servicios.Add(servicio);
+            }
+        }
+
+        return servicios
+            .OrderBy(s => s.Servicio, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>Un servicio desde una línea de <see cref="FormatoDelStack"/>.</summary>
+    /// <param name="proyecto">El proyecto al que pertenece.</param>
+    /// <param name="linea">El arreglo JSON de la línea.</param>
+    /// <returns>El servicio, o null si la línea no es un arreglo de 21 valores con id.</returns>
+    private static ServicioDelStack? LeerServicio(string proyecto, string linea)
+    {
+        if (!linea.StartsWith('['))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(linea);
+            var v = doc.RootElement;
+
+            if (v.ValueKind != JsonValueKind.Array || v.GetArrayLength() != 21
+                || Texto(v[0]) is not { } id)
+            {
+                return null;
+            }
+
+            var estado = Texto(v[3]) ?? string.Empty;
+            var salud = Texto(v[4]);
+            var codigo = v[7].ValueKind == JsonValueKind.Number ? v[7].GetInt32() : 0;
+
+            var contenedor = new ContainerInfo(
+                id,
+                (Texto(v[1]) ?? string.Empty).TrimStart('/'),
+                Texto(v[2]) ?? string.Empty,
+                estado,
+                ComoDockerPs(estado, salud, codigo),
+                [],
+                proyecto,
+                Texto(v[10]),
+                Texto(v[11]),
+                Texto(v[12]),
+                Texto(v[13]),
+                PuertosDeInspect(v[20]));
+
+            return new ServicioDelStack(
+                contenedor,
+                salud,
+                Fecha(v[5]),
+                estado == "running" ? null : Fecha(v[6]),
+                codigo,
+                v[8].ValueKind == JsonValueKind.Number ? v[8].GetInt32() : 0,
+                Texto(v[9]) is { } politica && politica != "no" ? politica : null,
+                Texto(v[14]),
+                Dependencias(Texto(v[15])),
+                v[19].ValueKind == JsonValueKind.Array
+                    ? v[19].EnumerateArray().Select(Texto).OfType<string>().ToList()
+                    : [],
+                Texto(v[16]),
+                Texto(v[17]),
+                Texto(v[18]));
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>El texto de un valor JSON.</summary>
+    /// <param name="valor">El valor.</param>
+    /// <returns>El texto, o null si no es texto o está vacío.</returns>
+    private static string? Texto(JsonElement valor) =>
+        valor.ValueKind == JsonValueKind.String && valor.GetString() is { Length: > 0 } texto
+            ? texto
+            : null;
+
+    /// <summary>Una fecha de <c>docker inspect</c>.</summary>
+    /// <param name="valor">El valor JSON con la fecha en ISO 8601.</param>
+    /// <returns>La fecha, o null si falta o es el cero de Go que Docker usa para «nunca».</returns>
+    private static DateTimeOffset? Fecha(JsonElement valor) =>
+        Texto(valor) is { } texto
+        && DateTimeOffset.TryParse(
+            texto,
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AdjustToUniversal
+            | System.Globalization.DateTimeStyles.AssumeUniversal,
+            out var fecha)
+        && fecha.Year > 1
+            ? fecha
+            : null;
+
+    /// <summary>El texto de Status que daría <c>docker ps</c>, para que la gravedad y el código de salida se lean igual.</summary>
+    /// <param name="estado">El estado del contenedor.</param>
+    /// <param name="salud">El estado del chequeo de salud, si tiene.</param>
+    /// <param name="codigo">El código con que terminó.</param>
+    /// <returns>«Up (healthy)», «Exited (0)» o el estado tal cual.</returns>
+    private static string ComoDockerPs(string estado, string? salud, int codigo) => estado switch
+    {
+        "running" => salud is null ? "Up" : $"Up ({salud})",
+        "exited" => $"Exited ({codigo})",
+        _ => estado,
+    };
+
+    /// <summary>Las dependencias de la etiqueta <c>com.docker.compose.depends_on</c>.</summary>
+    /// <param name="etiqueta">El valor, como <c>migrate:service_completed_successfully:false,db:service_healthy:true</c>.</param>
+    /// <returns>Cada servicio con su condición, en el orden de la etiqueta.</returns>
+    internal static IReadOnlyList<(string Servicio, string Condicion)> Dependencias(string? etiqueta) =>
+        string.IsNullOrWhiteSpace(etiqueta)
+            ? []
+            : etiqueta
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(d => d.Split(':'))
+                .Where(partes => partes[0].Length > 0)
+                .Select(partes => (partes[0], partes.Length > 1 ? partes[1] : "service_started"))
+                .ToList();
+
+    /// <summary>Los puertos de <c>.NetworkSettings.Ports</c>: un objeto con cada puerto del contenedor y dónde se publica.</summary>
+    /// <param name="puertos">El objeto JSON, o null si el contenedor no tiene red.</param>
+    /// <returns>Un puerto por publicación, y uno interno por cada puerto sin publicar.</returns>
+    private static IReadOnlyList<PuertoDeContenedor> PuertosDeInspect(JsonElement puertos)
+    {
+        if (puertos.ValueKind != JsonValueKind.Object)
+        {
+            return [];
+        }
+
+        var resultado = new List<PuertoDeContenedor>();
+
+        foreach (var puerto in puertos.EnumerateObject())
+        {
+            if (puerto.Value.ValueKind != JsonValueKind.Array || puerto.Value.GetArrayLength() == 0)
+            {
+                resultado.Add(new PuertoDeContenedor(AlcanceDePuerto.Interno, null, null, puerto.Name));
+                continue;
+            }
+
+            foreach (var publicacion in puerto.Value.EnumerateArray())
+            {
+                var direccion = publicacion.TryGetProperty("HostIp", out var ip) ? Texto(ip) : null;
+                var publicado = publicacion.TryGetProperty("HostPort", out var hp) ? Texto(hp) : null;
+
+                resultado.Add(new PuertoDeContenedor(
+                    direccion is null ? AlcanceDePuerto.Expuesto : PuertoDeContenedor.AlcanceDe(direccion),
+                    direccion,
+                    publicado,
+                    puerto.Name));
+            }
+        }
+
+        return resultado.DistinctBy(p => (p.Alcance, p.Publicado, p.Interno)).ToList();
+    }
+
+    /// <summary>Lee los archivos compose del stack tal como están en el disco del servidor; los de entorno no, porque llevan contraseñas.</summary>
+    /// <param name="destino">El proyecto, con sus archivos.</param>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>El contenido; con varios archivos, cada uno precedido de <c>==&gt; ruta &lt;==</c>.</returns>
+    public async Task<InventoryResult<string>> LeerArchivosDeComposeAsync(
+        DestinoDeCompose destino, CancellationToken ct = default)
+    {
+        if (destino.Archivos.Count == 0)
+        {
+            return InventoryResult<string>.Fail(
+                $"El servidor no informa con qué archivos se levantó «{destino.Proyecto}».");
+        }
+
+        var archivos = string.Join(' ', destino.Archivos.Select(ShellPosix.EntreComillas));
+
+        var (ok, salida, error) = await _runner
+            .RunWithSudoAsync($"tail -n +1 -- {archivos}", _timeout, ct).ConfigureAwait(false);
+
+        return ok
+            ? InventoryResult<string>.Ok(salida)
+            : InventoryResult<string>.Fail(
+                string.IsNullOrWhiteSpace(error)
+                    ? $"No se pudo leer {string.Join(", ", destino.Archivos)}."
+                    : error.Trim());
+    }
+
+    /// <summary>El comienzo de un comando de compose sobre el stack: con sus archivos si se pueden usar, y sólo con el nombre si no.</summary>
+    /// <param name="destino">El proyecto.</param>
+    /// <returns>El comando sin el verbo.</returns>
+    private static string ComposeDelStack(DestinoDeCompose destino) =>
+        ComandosDeCompose.Validar(destino) is null
+            ? ComandosDeCompose.Prefijo(destino)
+            : "docker compose -p " + ShellPosix.EntreComillas(destino.Proyecto);
+
+    /// <summary>Las últimas líneas del registro de todos los servicios del stack.</summary>
+    /// <param name="destino">El proyecto.</param>
+    /// <param name="lineas">Cuántas líneas por servicio.</param>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>El registro con el servicio al comienzo de cada línea, o el error.</returns>
+    public async Task<InventoryResult<string>> LeerRegistroDelStackAsync(
+        DestinoDeCompose destino, int lineas, CancellationToken ct = default)
+    {
+        if (!EsNombreValido(destino.Proyecto))
+        {
+            return InventoryResult<string>.Fail(
+                $"«{destino.Proyecto}» no parece un nombre de proyecto compose.");
+        }
+
+        var (ok, salida, error) = await _runner
+            .RunWithSudoAsync($"{ComposeDelStack(destino)} logs --tail {lineas} 2>&1", _timeout, ct)
+            .ConfigureAwait(false);
+
+        return ok || salida.Length > 0
+            ? InventoryResult<string>.Ok(salida)
+            : InventoryResult<string>.Fail(
+                string.IsNullOrWhiteSpace(error) ? "compose no devolvió el registro." : error.Trim());
+    }
+
+    /// <summary>Cada línea nueva del registro de los servicios del stack llega a <paramref name="onLinea"/>.</summary>
+    /// <param name="destino">El proyecto.</param>
+    /// <param name="onLinea">Recibe cada línea, desde otro hilo.</param>
+    /// <param name="onCerrado">Recibe el motivo cuando el canal se corta.</param>
+    /// <param name="ct">Cancela la apertura.</param>
+    /// <returns>Desecharlo es lo único que cierra la conexión SSH; sin eso <c>logs -f</c> sigue corriendo allá.</returns>
+    /// <exception cref="InvalidOperationException">El servidor no tiene canal de registro en vivo.</exception>
+    /// <exception cref="ArgumentException">El nombre del proyecto no es válido.</exception>
+    public async Task<IAsyncDisposable> SeguirRegistroDelStackAsync(
+        DestinoDeCompose destino,
+        Action<string> onLinea,
+        Action<string?> onCerrado,
+        CancellationToken ct = default)
+    {
+        if (_streamer is null)
+        {
+            throw new InvalidOperationException(
+                "Este servidor no tiene disponible el canal de registro en vivo.");
+        }
+
+        if (!EsNombreValido(destino.Proyecto))
+        {
+            throw new ArgumentException(
+                $"«{destino.Proyecto}» no parece un nombre de proyecto compose.", nameof(destino));
+        }
+
+        _logger?.PlatformActionPerformed(_conexion, "docker compose logs -f");
+
+        return await _streamer.SeguirAsync(
+                $"{ComposeDelStack(destino)} logs -f --tail 0 2>&1", onLinea, onCerrado, ct)
+            .ConfigureAwait(false);
+    }
+
     // docker stats --no-stream va último: es el que tarda, y así lo demás ya está leído si corta el tiempo límite.
     public async Task<InventoryResult<DetalleDeContenedor>> GetDetalleAsync(
         string contenedor, CancellationToken ct = default)

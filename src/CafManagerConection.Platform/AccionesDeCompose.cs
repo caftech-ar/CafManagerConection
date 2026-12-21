@@ -14,6 +14,15 @@ public enum AccionDeCompose
 
     /// <summary>Las dos en orden; si el pull falla, el up no se ejecuta.</summary>
     PullYUp,
+
+    /// <summary><c>docker compose stop</c>: detiene los contenedores del stack sin borrarlos.</summary>
+    Stop,
+
+    /// <summary><c>docker compose start</c>: arranca los contenedores detenidos; no crea los que faltan.</summary>
+    Start,
+
+    /// <summary><c>docker compose restart</c>: reinicia los contenedores sin recrearlos.</summary>
+    Restart,
 }
 
 public enum DesenlaceDeCompose
@@ -152,11 +161,13 @@ public static class ComandosDeCompose
     /// <summary>Código de salida del guion cuando falta un archivo: distinto de los que usa compose.</summary>
     internal const int SalidaSinArchivo = 66;
 
+    /// <summary>Cómo se nombra la acción ante el usuario: el verbo de compose.</summary>
+    /// <param name="accion">La acción.</param>
+    /// <returns>Como «pull», «up -d», «pull + up -d» o «stop».</returns>
     public static string Verbo(AccionDeCompose accion) => accion switch
     {
-        AccionDeCompose.Pull => "pull",
-        AccionDeCompose.Up => "up -d",
-        _ => "pull + up -d",
+        AccionDeCompose.PullYUp => "pull + up -d",
+        _ => Verbos(accion)[0],
     };
 
     /// <summary>Lo que impide ejecutar compose sobre este destino, o null si se puede.</summary>
@@ -273,12 +284,16 @@ public static class ComandosDeCompose
 
     /// <summary>Los verbos de compose que ejecuta la acción, en orden.</summary>
     /// <param name="accion">La acción.</param>
-    /// <returns>«pull», «up -d» o los dos.</returns>
+    /// <returns>Un verbo por paso, como «pull» y «up -d».</returns>
     private static string[] Verbos(AccionDeCompose accion) => accion switch
     {
         AccionDeCompose.Pull => ["pull"],
         AccionDeCompose.Up => ["up -d"],
-        _ => ["pull", "up -d"],
+        AccionDeCompose.PullYUp => ["pull", "up -d"],
+        AccionDeCompose.Stop => ["stop"],
+        AccionDeCompose.Start => ["start"],
+        AccionDeCompose.Restart => ["restart"],
+        _ => throw new ArgumentOutOfRangeException(nameof(accion), accion, null),
     };
 
     /// <summary>Cuántos pasos llegaron a empezar, según las líneas <c>$ docker compose …</c> que imprime el guion antes de cada uno.</summary>
@@ -298,13 +313,13 @@ public static class ComandosDeCompose
 
     /// <summary>Un paso del guion: anuncia el verbo y ejecuta compose con la salida de error intercalada.</summary>
     /// <param name="compose">El prefijo de compose.</param>
-    /// <param name="verbo">«pull» o «up -d».</param>
+    /// <param name="verbo">El verbo de compose, como «pull» o «up -d».</param>
     /// <returns>La línea del paso.</returns>
     private static string Paso(string compose, string verbo) =>
         $"echo '{Anuncio(verbo)}' && {compose} {verbo} 2>&1";
 
     /// <summary>La línea que el guion imprime antes de cada paso.</summary>
-    /// <param name="verbo">«pull» o «up -d».</param>
+    /// <param name="verbo">El verbo de compose, como «pull» o «up -d».</param>
     /// <returns>«$ docker compose» seguido del verbo.</returns>
     private static string Anuncio(string verbo) => $"$ docker compose {verbo}";
 

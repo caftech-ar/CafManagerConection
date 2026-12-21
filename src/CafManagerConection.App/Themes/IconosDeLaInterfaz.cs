@@ -84,4 +84,19 @@ public static class IconosDeLaInterfaz
     public const string ArchivoImagen = "photo";
     public const string ArchivoRegistro = "list-details";
     public const string ArchivoEliminar = "trash";
+
+    public const string GrupoDesplegado = "chevron-down";
+    public const string GrupoPlegado = "chevron-right";
+    public const string Stack = "stack-2";
+    public const string PuertoExpuesto = "world";
+    public const string PuertoLocal = "lock";
+    public const string PuertoInterno = "network";
+    public const string Dependencias = "sitemap";
+    public const string OrigenDeImagen = "brand-git";
+    public const string ImagenDeDocker = "package";
+    public const string ContenedorDeDocker = "container";
+    public const string VolumenDeDocker = "database";
+    public const string RedDeDocker = "network";
+    public const string CacheDeDocker = "stack-3";
+    public const string DiscoDeDocker = "server";
 }

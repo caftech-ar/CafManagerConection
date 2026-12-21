@@ -102,6 +102,31 @@ Una contraseña copiada al portapapeles se borra a los 30 segundos.
 Una sesión SSH admite ocho paneles laterales, y cada uno aparece sólo si el servidor lo admite:
 archivos por SFTP, estado, túneles, Docker, nginx, supervisord, puertos a la escucha y procesos.
 
+**El panel de Docker es un árbol de stacks.** Cada proyecto compose es una cabecera con cuántos
+servicios corren de los que tienen que correr y el CPU y la memoria sumados; sus servicios cuelgan
+debajo y el grupo se pliega con el triángulo o con las flechas izquierda y derecha. Un trabajo que
+terminó con código 0, como una migración, va en gris como «terminó bien» y no cuenta como caído.
+Los puertos se separan en expuestos a la red, sólo locales e internos sin publicar, y la dirección
+de cada uno está en la ayuda emergente; la imagen va al final, abreviada, con el nombre completo en
+la ayuda emergente. El buscador filtra por stack, servicio o imagen.
+
+**La ficha del stack** se abre con doble clic sobre la cabecera: directorio de trabajo, archivos
+compose y de entorno, versión de compose, qué servicio espera a cuál, en qué redes está cada uno, y
+una tarjeta por servicio con su estado, salud, imagen completa, puertos y el origen de la imagen
+según sus etiquetas OCI; la tarjeta se resalta al pasar por arriba y con un clic abre la ficha del
+contenedor. Desde ahí se ven los archivos compose tal como están en el servidor, coloreados —los de
+entorno no, porque llevan contraseñas—, se sigue el registro de todos los servicios y se ejecutan
+pull, up -d, reiniciar, detener e iniciar. De `docker inspect` se piden campos y etiquetas puntuales,
+nunca las variables de entorno.
+
+**La solapa Recursos** del panel de Docker mide, la primera vez que se abre, lo que Docker ocupa en el
+servidor: el disco de su raíz con el porcentaje usado, y una tarjeta por imágenes, contenedores,
+volúmenes, redes y caché de compilación. Debajo va cada recurso con su tamaño y quién lo usa. En verde
+lo que se usa; en rojo lo que no: imágenes sin contenedores, contenedores detenidos, volúmenes y redes
+que nadie usa, y cuánto se podría liberar. Es sólo lectura: no borra nada. Los totales son los de
+`docker system df`, que no cuenta dos veces las capas que comparten las imágenes; medir cada volumen
+puede tardar, y el tiempo límite es de un minuto.
+
 **Actualizar un stack compose.** Con clic derecho sobre la cabecera de un proyecto compose, o sobre
 cualquiera de sus contenedores, en el panel de Docker se ejecuta `docker compose pull`,
 `docker compose up -d` o las dos seguidas (el up sólo corre si el pull terminó bien). Se usan los
@@ -111,6 +136,11 @@ sus contenedores al momento de ejecutar); si los contenedores no coinciden entre
 nada y se muestra la diferencia. No se repite ningún `--profile`. El `up -d` pide confirmación y
 dice qué servicios detenidos o sin levantar va a arrancar; el pull no. Si el compose, el directorio
 o un archivo de entorno ya no existen en el servidor no se ejecuta nada y se avisa cuál falta.
+
+Con los mismos archivos se puede reiniciar (`docker compose restart`), detener (`docker compose stop`)
+o iniciar (`docker compose start`) el stack entero. Los tres piden confirmación y no recrean
+contenedores ni toman cambios del compose; detener no borra contenedores, redes ni volúmenes. No se
+ofrece `down`, porque borra contenedores y redes.
 
 La salida se ve mientras llega, en una conexión propia que no frena al resto de la sesión, y se
 puede cancelar; al terminar el título dice cómo salió cada paso y el inventario se refresca. Sólo se

@@ -28,6 +28,10 @@
             </Grid>
         </Border>
 
+        <ContentControl x:Name="_barra" DockPanel.Dock="Top"
+                        Margin="8,8,8,0" Focusable="False"
+                        Visibility="Collapsed" />
+
         <Border x:Name="_escalada" DockPanel.Dock="Top"
                 Background="{DynamicResource Seleccion}"
                 Padding="12,7"

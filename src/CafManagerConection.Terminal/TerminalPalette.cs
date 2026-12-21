@@ -116,21 +116,17 @@ public sealed class TerminalPalette
         }
     }
 
-    public Color Resolve(short index, bool isBackground, CellFlags flags)
+    public Color Resolve(int index, bool isBackground, CellFlags flags)
     {
         if (index == TerminalCell.DefaultColor)
         {
             return isBackground ? Background : Foreground;
         }
 
-        if (index >= 256)
+        if ((index & TerminalCell.RgbFlag) != 0)
         {
-            // Color de 24 bits, empaquetado en 5-5-5 por encima del rango de paleta.
-            var packed = index - 256;
-            return Color.FromArgb(
-                ((packed >> 10) & 0x1F) << 3,
-                ((packed >> 5) & 0x1F) << 3,
-                (packed & 0x1F) << 3);
+            // 24 bits completos: el empaquetado anterior en 5-5-5 desbordaba el short y los colores claros salían negativos.
+            return Color.FromArgb((index >> 16) & 0xFF, (index >> 8) & 0xFF, index & 0xFF);
         }
 
         var color = _extended[Math.Clamp((int)index, 0, 255)];

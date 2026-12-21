@@ -2,43 +2,73 @@ using System.Text;
 
 namespace CafManagerConection.Terminal;
 
-/// <summary>Emulador VT100/XTerm: consume el flujo de bytes del servidor y lo aplica sobre un <see cref="TerminalBuffer"/>.</summary>
+/// <summary>Forma del cursor que pide la aplicación con DECSCUSR (<c>CSI Ps SP q</c>).</summary>
+public enum FormaDeCursor
+{
+    Bloque,
+    Subrayado,
+    Barra,
+}
+
+/// <summary>
+/// Emulador VT100/XTerm: consume el flujo de bytes del servidor y lo aplica sobre un <see cref="TerminalBuffer"/>.
+/// El parser sigue la máquina de estados de DEC (la de vt100.net): las secuencias que no se reconocen se
+/// consumen enteras y no dejan rastro en pantalla.
+/// </summary>
 public sealed class VtEmulator
 {
     private enum State
     {
         Ground,
         Escape,
+        EscapeIntermedio,
         Csi,
+        CsiIgnorar,
         Osc,
-        Charset,
-        Hash,
+
+        /// <summary>DCS, SOS, PM y APC: se consumen hasta ST sin interpretarse.</summary>
+        Cadena,
+
+        /// <summary>ESC dentro de una cadena: si sigue una barra invertida, es ST.</summary>
+        CadenaEscape,
     }
 
     /// <summary>Juego gráfico de DEC, de <c>0x5f</c> a <c>0x7e</c>: es lo que dibuja los cuadros de ncurses.</summary>
     private const string GraficosDec = " ◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·";
 
+    private const int MaximoDeParametros = 32;
+    private const int MaximoDeCadena = 4096;
+
     private readonly Decoder _decoder = new UTF8Encoding(false).GetDecoder();
     private readonly char[] _chars = new char[4096];
-    private readonly StringBuilder _sequence = new();
+    private readonly StringBuilder _osc = new();
+    private readonly StringBuilder _intermedios = new();
+    private readonly List<int[]> _parametros = [];
+    private readonly List<int> _subParametros = [];
 
     private State _state = State.Ground;
-    private short _foreground = TerminalCell.DefaultColor;
-    private short _background = TerminalCell.DefaultColor;
+    private char _prefijo;
+    private int _valor = -1;
+    private bool _oscEsValido = true;
+    private char _altoPendiente;
+    private int _ultimoImpreso = -1;
+
+    private int _foreground = TerminalCell.DefaultColor;
+    private int _background = TerminalCell.DefaultColor;
     private CellFlags _flags = CellFlags.None;
 
-    private char _registroPorDesignar;
     private bool _g0Grafico;
     private bool _g1Grafico;
     private bool _usandoG1;
 
-    private int _savedX;
-    private int _savedY;
-    private bool _savedG0Grafico;
-    private bool _savedG1Grafico;
-    private bool _savedUsandoG1;
+    private bool _mouse9;
+    private bool _mouse1000;
+    private bool _mouse1002;
+    private bool _mouse1003;
+    private bool _mouse1005;
+    private bool _mouse1015;
 
-    private TerminalBuffer _main;
+    private readonly TerminalBuffer _main;
     private TerminalBuffer? _alternate;
 
     public VtEmulator(TerminalBuffer buffer)
@@ -48,6 +78,8 @@ public sealed class VtEmulator
     }
 
     public TerminalBuffer Buffer { get; private set; }
+
+    public bool EnPantallaAlternativa => _alternate is not null;
 
     public string? Title { get; private set; }
 
@@ -61,17 +93,43 @@ public sealed class VtEmulator
     public bool TecladoNumericoEnModoAplicacion { get; private set; }
 
     /// <summary>Modo ?1000: reporte de clic y suelte del mouse.</summary>
-    public bool MouseTrackingNormal { get; private set; }
+    public bool MouseTrackingNormal => _mouse1000;
 
     /// <summary>Modo ?1002: como <see cref="MouseTrackingNormal"/> más el arrastre con botón apretado.</summary>
-    public bool MouseTrackingButtonEvent { get; private set; }
+    public bool MouseTrackingButtonEvent => _mouse1002;
 
     /// <summary>Modo ?1006: coordenadas del reporte de mouse en formato SGR, sin límite de columnas.</summary>
     public bool MouseTrackingSgr { get; private set; }
 
+    public ModoDeMouse ModoDeMouse =>
+        _mouse1003 ? ModoDeMouse.Todo
+        : _mouse1002 ? ModoDeMouse.Arrastre
+        : _mouse1000 ? ModoDeMouse.Normal
+        : _mouse9 ? ModoDeMouse.X10
+        : ModoDeMouse.Ninguno;
+
+    public CodificacionDeMouse CodificacionDeMouse =>
+        MouseTrackingSgr ? CodificacionDeMouse.Sgr
+        : _mouse1015 ? CodificacionDeMouse.Urxvt
+        : _mouse1005 ? CodificacionDeMouse.Utf8
+        : CodificacionDeMouse.X10;
+
+    /// <summary>Modo ?1004: la aplicación quiere enterarse cuando el terminal gana o pierde el foco.</summary>
+    public bool ReportarFoco { get; private set; }
+
+    /// <summary>LNM (modo 20): el salto de línea también vuelve al principio.</summary>
+    public bool SaltoConRetorno { get; private set; }
+
+    public FormaDeCursor FormaDeCursor { get; private set; } = FormaDeCursor.Bloque;
+
+    public bool CursorParpadea { get; private set; } = true;
+
     public event EventHandler? Updated;
 
     public event EventHandler<byte[]>? ResponseRequested;
+
+    /// <summary>Llegó BEL.</summary>
+    public event EventHandler? Campana;
 
     public void Write(ReadOnlySpan<byte> data)
     {
@@ -88,7 +146,7 @@ public sealed class VtEmulator
 
             for (var i = 0; i < count; i++)
             {
-                Process(_chars[i]);
+                ProcesarUtf16(_chars[i]);
             }
 
             data = data[tramo..];
@@ -97,8 +155,49 @@ public sealed class VtEmulator
         Updated?.Invoke(this, EventArgs.Empty);
     }
 
-    private void Process(char c)
+    /// <summary>Cambia el tamaño de las dos pantallas: redimensionar sólo la activa dejaba la principal con el tamaño viejo al salir de vim o htop.</summary>
+    public void Resize(int columnas, int filas)
     {
+        _main.Resize(columnas, filas);
+        _alternate?.Resize(columnas, filas);
+    }
+
+    private void ProcesarUtf16(char c)
+    {
+        if (char.IsHighSurrogate(c))
+        {
+            _altoPendiente = c;
+            return;
+        }
+
+        if (char.IsLowSurrogate(c))
+        {
+            if (_altoPendiente != '\0')
+            {
+                var codigo = char.ConvertToUtf32(_altoPendiente, c);
+                _altoPendiente = '\0';
+                Process(codigo);
+            }
+
+            return;
+        }
+
+        _altoPendiente = '\0';
+        Process(c);
+    }
+
+    private void Process(int c)
+    {
+        // CAN y SUB abortan cualquier secuencia; ESC la reinicia. Valen en todos los estados salvo dentro de cadenas.
+        if (c is 0x18 or 0x1a)
+        {
+            if (_state is not (State.Osc or State.Cadena or State.CadenaEscape))
+            {
+                _state = State.Ground;
+                return;
+            }
+        }
+
         switch (_state)
         {
             case State.Ground:
@@ -109,69 +208,173 @@ public sealed class VtEmulator
                 Escape(c);
                 break;
 
+            case State.EscapeIntermedio:
+                EscapeIntermedio(c);
+                break;
+
             case State.Csi:
                 Csi(c);
+                break;
+
+            case State.CsiIgnorar:
+                CsiIgnorar(c);
                 break;
 
             case State.Osc:
                 Osc(c);
                 break;
 
-            case State.Charset:
-                DesignarJuego(c);
+            case State.Cadena:
+                Cadena(c);
                 break;
 
-            case State.Hash:
-                Hash(c);
+            case State.CadenaEscape:
+                if (c == '\\')
+                {
+                    _state = State.Ground;
+                }
+                else
+                {
+                    // Un ESC suelto dentro de la cadena la corta y empieza otra secuencia.
+                    EmpezarEscape();
+                    Escape(c);
+                }
+
                 break;
         }
     }
 
-    private void Ground(char c)
+    /// <summary>Controles C0 (y los C1 de 8 bits) que se ejecutan aunque haya una secuencia a medias.</summary>
+    private bool Control(int c)
     {
         switch (c)
         {
-            case '\x1b':
-                _sequence.Clear();
-                _state = State.Escape;
-                break;
+            case 0x1b:
+                EmpezarEscape();
+                return true;
 
             case '\r':
                 Buffer.CursorX = 0;
-                break;
+                return true;
 
-            case '\n':
-            case '\v':
-            case '\f':
+            case '\n' or '\v' or '\f':
                 Buffer.LineFeed();
-                break;
+                if (SaltoConRetorno)
+                {
+                    Buffer.CursorX = 0;
+                }
+
+                return true;
 
             case '\b':
                 Buffer.CursorX = Math.Max(0, Buffer.CursorX - 1);
-                break;
+                return true;
 
             case '\t':
-                Buffer.CursorX = Math.Min(Buffer.Columns - 1, ((Buffer.CursorX / 8) + 1) * 8);
-                break;
+                Buffer.TabForward();
+                return true;
 
             case '\a':
-                break;
+                Campana?.Invoke(this, EventArgs.Empty);
+                return true;
 
-            case '\x0e':
+            case 0x0e:
                 _usandoG1 = true;
-                break;
+                return true;
 
-            case '\x0f':
+            case 0x0f:
                 _usandoG1 = false;
-                break;
+                return true;
+
+            case 0x84:
+                Buffer.LineFeed();
+                return true;
+
+            case 0x85:
+                Buffer.CursorX = 0;
+                Buffer.LineFeed();
+                return true;
+
+            case 0x88:
+                Buffer.SetTab();
+                return true;
+
+            case 0x8d:
+                Buffer.ReverseIndex();
+                return true;
+
+            case 0x9b:
+                EmpezarCsi();
+                return true;
+
+            case 0x9d:
+                EmpezarOsc();
+                return true;
+
+            case 0x90 or 0x98 or 0x9e or 0x9f:
+                _state = State.Cadena;
+                return true;
+
+            case < 0x20 or 0x7f or (>= 0x80 and < 0xa0):
+                return true;
 
             default:
-                if (!char.IsControl(c))
-                {
-                    Buffer.Write(Traducir(c), _foreground, _background, _flags);
-                }
+                return false;
+        }
+    }
 
-                break;
+    private void EmpezarEscape()
+    {
+        _intermedios.Clear();
+        _state = State.Escape;
+    }
+
+    private void EmpezarCsi()
+    {
+        _prefijo = '\0';
+        _intermedios.Clear();
+        _parametros.Clear();
+        _subParametros.Clear();
+        _valor = -1;
+        _state = State.Csi;
+    }
+
+    private void EmpezarOsc()
+    {
+        _osc.Clear();
+        _oscEsValido = true;
+        _state = State.Osc;
+    }
+
+    private void Ground(int c)
+    {
+        if (Control(c))
+        {
+            return;
+        }
+
+        Imprimir(c);
+    }
+
+    private void Imprimir(int c)
+    {
+        var ancho = AnchoDeCaracter.De(c);
+
+        if (ancho == 0)
+        {
+            Buffer.Combinar(char.ConvertFromUtf32(c));
+            return;
+        }
+
+        _ultimoImpreso = c;
+
+        if (c <= 0xFFFF)
+        {
+            Buffer.Write(Traducir((char)c), null, ancho, _foreground, _background, _flags);
+        }
+        else
+        {
+            Buffer.Write('\uFFFD', char.ConvertFromUtf32(c), ancho, _foreground, _background, _flags);
         }
     }
 
@@ -180,285 +383,599 @@ public sealed class VtEmulator
             ? GraficosDec[c - '\x5f']
             : c;
 
-    private void DesignarJuego(char final)
+    private void Escape(int c)
     {
-        var grafico = final == '0';
-
-        switch (_registroPorDesignar)
+        if (c == 0x1b)
         {
-            case '(': _g0Grafico = grafico; break;
-            case ')': _g1Grafico = grafico; break;
+            EmpezarEscape();
+            return;
+        }
+
+        if (c < 0x20)
+        {
+            Control(c);
+            return;
+        }
+
+        if (c is >= 0x20 and <= 0x2f)
+        {
+            _intermedios.Append((char)c);
+            _state = State.EscapeIntermedio;
+            return;
         }
 
         _state = State.Ground;
-    }
 
-    /// <summary>DECALN (<c>ESC # 8</c>): llena la pantalla de "E" para alinear el monitor. Cualquier otro final se descarta.</summary>
-    private void Hash(char final)
-    {
-        if (final == '8')
-        {
-            for (var y = 0; y < Buffer.Rows; y++)
-            {
-                for (var x = 0; x < Buffer.Columns; x++)
-                {
-                    Buffer.At(y, x) = new TerminalCell
-                    {
-                        Char = 'E',
-                        Foreground = TerminalCell.DefaultColor,
-                        Background = TerminalCell.DefaultColor,
-                        Flags = CellFlags.None,
-                    };
-                }
-            }
-
-            Buffer.CursorX = 0;
-            Buffer.CursorY = 0;
-        }
-
-        _state = State.Ground;
-    }
-
-    private void Escape(char c)
-    {
         switch (c)
         {
             case '[':
-                _sequence.Clear();
-                _state = State.Csi;
+                EmpezarCsi();
                 break;
 
             case ']':
-                _sequence.Clear();
-                _state = State.Osc;
+                EmpezarOsc();
                 break;
 
-            case '(' or ')' or '*' or '+':
-                _registroPorDesignar = c;
-                _state = State.Charset;
-                break;
-
-            case '#':
-                _state = State.Hash;
+            case 'P' or 'X' or '^' or '_':
+                _state = State.Cadena;
                 break;
 
             case '=':
                 TecladoNumericoEnModoAplicacion = true;
-                _state = State.Ground;
                 break;
 
             case '>':
                 TecladoNumericoEnModoAplicacion = false;
-                _state = State.Ground;
                 break;
 
             case '7':
-                _savedX = Buffer.CursorX;
-                _savedY = Buffer.CursorY;
-                _savedG0Grafico = _g0Grafico;
-                _savedG1Grafico = _g1Grafico;
-                _savedUsandoG1 = _usandoG1;
-                _state = State.Ground;
+                GuardarCursor();
                 break;
 
             case '8':
-                Buffer.CursorX = _savedX;
-                Buffer.CursorY = _savedY;
-                _g0Grafico = _savedG0Grafico;
-                _g1Grafico = _savedG1Grafico;
-                _usandoG1 = _savedUsandoG1;
-                _state = State.Ground;
-                break;
-
-            case 'M':
-                if (Buffer.CursorY == Buffer.ScrollTop)
-                {
-                    Buffer.ScrollDown();
-                }
-                else
-                {
-                    Buffer.CursorY = Math.Max(0, Buffer.CursorY - 1);
-                }
-
-                _state = State.Ground;
+                RestaurarCursor();
                 break;
 
             case 'D':
                 Buffer.LineFeed();
-                _state = State.Ground;
+                break;
+
+            case 'E':
+                Buffer.CursorX = 0;
+                Buffer.LineFeed();
+                break;
+
+            case 'H':
+                Buffer.SetTab();
+                break;
+
+            case 'M':
+                Buffer.ReverseIndex();
                 break;
 
             case 'c':
                 Reset();
-                _state = State.Ground;
-                break;
-
-            default:
-                _state = State.Ground;
                 break;
         }
     }
 
-    private void Csi(char c)
+    private void EscapeIntermedio(int c)
     {
-        if (c is >= '\x20' and <= '\x3f')
+        if (c == 0x1b)
         {
-            _sequence.Append(c);
+            EmpezarEscape();
             return;
         }
 
-        var texto = _sequence.ToString();
-        var privado = texto.StartsWith('?');
-        var cuerpo = privado ? texto[1..] : texto;
-
-        var args = cuerpo
-            .Split(';', StringSplitOptions.None)
-            .Select(p => int.TryParse(p, out var v) ? v : 0)
-            .ToArray();
-
-        int Arg(int index, int fallback = 1)
+        if (c < 0x20)
         {
-            if (index >= args.Length)
-            {
-                return fallback;
-            }
-
-            return args[index] == 0 ? fallback : args[index];
+            Control(c);
+            return;
         }
 
-        switch (c)
+        if (c is >= 0x20 and <= 0x2f)
         {
-            case 'A': Buffer.CursorY = Math.Max(Buffer.ScrollTop, Buffer.CursorY - Arg(0)); break;
-            case 'B': Buffer.CursorY = Math.Min(Buffer.ScrollBottom, Buffer.CursorY + Arg(0)); break;
-            case 'C': Buffer.CursorX = Math.Min(Buffer.Columns - 1, Buffer.CursorX + Arg(0)); break;
-            case 'D': Buffer.CursorX = Math.Max(0, Buffer.CursorX - Arg(0)); break;
-
-            case 'E':
-                Buffer.CursorX = 0;
-                Buffer.CursorY = Math.Min(Buffer.Rows - 1, Buffer.CursorY + Arg(0));
-                break;
-
-            case 'F':
-                Buffer.CursorX = 0;
-                Buffer.CursorY = Math.Max(0, Buffer.CursorY - Arg(0));
-                break;
-
-            case 'G' or '`':
-                Buffer.CursorX = Math.Clamp(Arg(0) - 1, 0, Buffer.Columns - 1);
-                break;
-
-            case 'd':
-                Buffer.CursorY = Math.Clamp(Arg(0) - 1, 0, Buffer.Rows - 1);
-                break;
-
-            case 'H' or 'f':
-                Buffer.CursorY = Math.Clamp(Arg(0) - 1, 0, Buffer.Rows - 1);
-                Buffer.CursorX = Math.Clamp(Arg(1) - 1, 0, Buffer.Columns - 1);
-                break;
-
-            case 'J': EraseInDisplay(args.Length > 0 ? args[0] : 0); break;
-            case 'K': EraseInLine(args.Length > 0 ? args[0] : 0); break;
-
-            case 'L': Buffer.InsertLines(Arg(0)); break;
-            case 'M': Buffer.DeleteLines(Arg(0)); break;
-            case 'P': Buffer.DeleteChars(Arg(0)); break;
-            case '@': Buffer.InsertChars(Arg(0)); break;
-
-            case 'S': Buffer.ScrollUp(Arg(0)); break;
-            case 'T': Buffer.ScrollDown(Arg(0)); break;
-
-            case 'X':
-                Buffer.ClearLine(Buffer.CursorY, Buffer.CursorX, Buffer.CursorX + Arg(0) - 1);
-                break;
-
-            case 'm': ApplyGraphics(args); break;
-
-            case 'r':
-                Buffer.ScrollTop = Math.Clamp(Arg(0) - 1, 0, Buffer.Rows - 1);
-                Buffer.ScrollBottom = Math.Clamp(Arg(1, Buffer.Rows) - 1, 0, Buffer.Rows - 1);
-                Buffer.CursorX = 0;
-                Buffer.CursorY = Buffer.ScrollTop;
-                break;
-
-            case 'h': SetMode(args, privado, true); break;
-            case 'l': SetMode(args, privado, false); break;
-
-            case 's':
-                _savedX = Buffer.CursorX;
-                _savedY = Buffer.CursorY;
-                break;
-
-            case 'u':
-                Buffer.CursorX = _savedX;
-                Buffer.CursorY = _savedY;
-                break;
-
-            case 'n' when args.Length > 0 && args[0] == 6:
-                Respond($"\x1b[{Buffer.CursorY + 1};{Buffer.CursorX + 1}R");
-                break;
-
-            case 'c':
-                Respond("\x1b[?6c");
-                break;
+            _intermedios.Append((char)c);
+            return;
         }
 
         _state = State.Ground;
+
+        var intermedio = _intermedios.Length > 0 ? _intermedios[0] : '\0';
+
+        switch (intermedio)
+        {
+            case '(':
+                _g0Grafico = c == '0';
+                break;
+
+            case ')':
+                _g1Grafico = c == '0';
+                break;
+
+            case '#' when c == '8':
+                Decaln();
+                break;
+        }
     }
 
-    private void SetMode(int[] args, bool privado, bool activar)
+    /// <summary>DECALN (<c>ESC # 8</c>): llena la pantalla de "E" para alinear el monitor.</summary>
+    private void Decaln()
     {
-        if (!privado)
+        for (var y = 0; y < Buffer.Rows; y++)
         {
-            return;
+            for (var x = 0; x < Buffer.Columns; x++)
+            {
+                Buffer.At(y, x) = new TerminalCell
+                {
+                    Char = 'E',
+                    Foreground = TerminalCell.DefaultColor,
+                    Background = TerminalCell.DefaultColor,
+                    Flags = CellFlags.None,
+                };
+            }
         }
 
-        foreach (var modo in args)
+        Buffer.ScrollTop = 0;
+        Buffer.ScrollBottom = Buffer.Rows - 1;
+        Buffer.CursorX = 0;
+        Buffer.CursorY = 0;
+    }
+
+    private void Csi(int c)
+    {
+        switch (c)
         {
-            switch (modo)
+            case 0x1b:
+                EmpezarEscape();
+                return;
+
+            case < 0x20:
+                Control(c);
+                return;
+
+            case 0x7f:
+                return;
+
+            case >= '0' and <= '9':
+                _valor = Math.Min(65535, (Math.Max(0, _valor) * 10) + (c - '0'));
+                return;
+
+            case ':':
+                _subParametros.Add(_valor);
+                _valor = -1;
+                return;
+
+            case ';':
+                CerrarParametro();
+                return;
+
+            case >= '<' and <= '?':
+                if (_parametros.Count == 0 && _valor < 0 && _subParametros.Count == 0 && _prefijo == '\0' && _intermedios.Length == 0)
+                {
+                    _prefijo = (char)c;
+                }
+                else
+                {
+                    _state = State.CsiIgnorar;
+                }
+
+                return;
+
+            case >= 0x20 and <= 0x2f:
+                _intermedios.Append((char)c);
+                return;
+
+            case >= 0x40 and <= 0x7e:
+                if (_valor >= 0 || _subParametros.Count > 0 || _parametros.Count > 0)
+                {
+                    CerrarParametro();
+                }
+
+                _state = State.Ground;
+                DespacharCsi((char)c);
+                return;
+
+            default:
+                _state = State.CsiIgnorar;
+                return;
+        }
+    }
+
+    private void CerrarParametro()
+    {
+        if (_parametros.Count < MaximoDeParametros)
+        {
+            _subParametros.Add(_valor);
+            _parametros.Add([.. _subParametros]);
+        }
+
+        _subParametros.Clear();
+        _valor = -1;
+    }
+
+    private void CsiIgnorar(int c)
+    {
+        if (c == 0x1b)
+        {
+            EmpezarEscape();
+        }
+        else if (c < 0x20)
+        {
+            Control(c);
+        }
+        else if (c is >= 0x40 and <= 0x7e)
+        {
+            _state = State.Ground;
+        }
+    }
+
+    /// <summary>El parámetro principal número <paramref name="i"/>; -1 si vino vacío o no vino.</summary>
+    private int Crudo(int i) => i < _parametros.Count ? _parametros[i][0] : -1;
+
+    /// <summary>El parámetro con el valor por omisión de las secuencias de movimiento: vacío o cero valen <paramref name="omision"/>.</summary>
+    private int Arg(int i, int omision = 1)
+    {
+        var v = Crudo(i);
+        return v <= 0 ? omision : v;
+    }
+
+    private void DespacharCsi(char final)
+    {
+        var intermedio = _intermedios.Length > 0 ? _intermedios[0] : '\0';
+
+        switch (_prefijo, intermedio, final)
+        {
+            case ('\0', '\0', _):
+                CsiComun(final);
+                break;
+
+            case ('?', '\0', 'h'):
+                ModosDec(true);
+                break;
+
+            case ('?', '\0', 'l'):
+                ModosDec(false);
+                break;
+
+            case ('?', '\0', 'n') when Crudo(0) == 6:
+                Respond($"\x1b[?{FilaReportada()};{Buffer.CursorX + 1}R");
+                break;
+
+            case ('?', '\0', 'J'):
+                EraseInDisplay(Math.Max(0, Crudo(0)));
+                break;
+
+            case ('?', '\0', 'K'):
+                EraseInLine(Math.Max(0, Crudo(0)));
+                break;
+
+            case ('>', '\0', 'c'):
+                // DA secundario: se contesta como PuTTY. Contestar el primario acá confundía a vim.
+                Respond("\x1b[>0;136;0c");
+                break;
+
+            case ('\0', ' ', 'q'):
+                Decscusr(Math.Max(0, Crudo(0)));
+                break;
+
+            case ('\0', '!', 'p'):
+                ReinicioSuave();
+                break;
+
+            case ('?', '$', 'p'):
+                Respond($"\x1b[?{Math.Max(0, Crudo(0))};{EstadoDeModoDec(Crudo(0))}$y");
+                break;
+
+                // Lo demás (modifyOtherKeys con '>', DECSCA, XTVERSION...) se consume sin efecto.
+        }
+    }
+
+    private void CsiComun(char final)
+    {
+        var b = Buffer;
+
+        switch (final)
+        {
+            case 'A': b.CursorY = Math.Max(b.CursorY >= b.ScrollTop ? b.ScrollTop : 0, b.CursorY - Arg(0)); break;
+            case 'B' or 'e': b.CursorY = Math.Min(b.CursorY <= b.ScrollBottom ? b.ScrollBottom : b.Rows - 1, b.CursorY + Arg(0)); break;
+            case 'C' or 'a': b.CursorX = Math.Min(b.Columns - 1, b.CursorX + Arg(0)); break;
+            case 'D': b.CursorX = Math.Max(0, b.CursorX - Arg(0)); break;
+
+            case 'E':
+                b.CursorY = Math.Min(b.CursorY <= b.ScrollBottom ? b.ScrollBottom : b.Rows - 1, b.CursorY + Arg(0));
+                b.CursorX = 0;
+                break;
+
+            case 'F':
+                b.CursorY = Math.Max(b.CursorY >= b.ScrollTop ? b.ScrollTop : 0, b.CursorY - Arg(0));
+                b.CursorX = 0;
+                break;
+
+            case 'G' or '`':
+                b.CursorX = Math.Clamp(Arg(0) - 1, 0, b.Columns - 1);
+                break;
+
+            case 'd':
+                IrAFila(Arg(0) - 1);
+                break;
+
+            case 'H' or 'f':
+                IrAFila(Arg(0) - 1);
+                b.CursorX = Math.Clamp(Arg(1) - 1, 0, b.Columns - 1);
+                break;
+
+            case 'I': b.TabForward(Arg(0)); break;
+            case 'Z': b.TabBackward(Arg(0)); break;
+
+            case 'g':
+                switch (Math.Max(0, Crudo(0)))
+                {
+                    case 0: b.ClearTab(); break;
+                    case 3: b.ClearAllTabs(); break;
+                }
+
+                break;
+
+            case 'J': EraseInDisplay(Math.Max(0, Crudo(0))); break;
+            case 'K': EraseInLine(Math.Max(0, Crudo(0))); break;
+
+            case 'L': b.InsertLines(Arg(0)); break;
+            case 'M': b.DeleteLines(Arg(0)); break;
+            case 'P': b.DeleteChars(Arg(0)); break;
+            case '@': b.InsertChars(Arg(0)); break;
+            case 'X': b.EraseChars(Arg(0)); break;
+
+            case 'S': b.ScrollUp(Arg(0)); break;
+            case 'T' when _parametros.Count <= 1: b.ScrollDown(Arg(0)); break;
+
+            case 'b' when _ultimoImpreso >= 0:
+                for (var i = Math.Min(Arg(0), 65535); i > 0; i--)
+                {
+                    Imprimir(_ultimoImpreso);
+                }
+
+                break;
+
+            case 'm': ApplyGraphics(); break;
+
+            case 'r':
+                {
+                    var arriba = Math.Clamp(Arg(0) - 1, 0, b.Rows - 1);
+                    var abajo = Math.Clamp(Arg(1, b.Rows) - 1, 0, b.Rows - 1);
+
+                    // Una región de menos de dos filas es inválida y xterm la ignora.
+                    if (arriba < abajo)
+                    {
+                        b.ScrollTop = arriba;
+                        b.ScrollBottom = abajo;
+                        b.CursorX = 0;
+                        b.CursorY = b.OriginMode ? arriba : 0;
+                    }
+
+                    break;
+                }
+
+            case 'h': ModosAnsi(true); break;
+            case 'l': ModosAnsi(false); break;
+
+            case 's': GuardarCursor(); break;
+            case 'u': RestaurarCursor(); break;
+
+            case 'n':
+                switch (Crudo(0))
+                {
+                    case 5: Respond("\x1b[0n"); break;
+                    case 6: Respond($"\x1b[{FilaReportada()};{b.CursorX + 1}R"); break;
+                }
+
+                break;
+
+            case 'c' when Crudo(0) <= 0:
+                Respond("\x1b[?6c");
+                break;
+
+            case 't':
+                switch (Crudo(0))
+                {
+                    case 18: Respond($"\x1b[8;{b.Rows};{b.Columns}t"); break;
+                    case 11: Respond("\x1b[1t"); break;
+                }
+
+                break;
+        }
+    }
+
+    private int FilaReportada() =>
+        Buffer.CursorY + 1 - (Buffer.OriginMode ? Buffer.ScrollTop : 0);
+
+    /// <summary>Posiciona en una fila: con DECOM la cuenta arranca en la región y no puede salir de ella.</summary>
+    private void IrAFila(int fila)
+    {
+        var b = Buffer;
+
+        b.CursorY = b.OriginMode
+            ? Math.Clamp(fila + b.ScrollTop, b.ScrollTop, b.ScrollBottom)
+            : Math.Clamp(fila, 0, b.Rows - 1);
+    }
+
+    private void Decscusr(int estilo)
+    {
+        (FormaDeCursor, CursorParpadea) = estilo switch
+        {
+            0 or 1 => (FormaDeCursor.Bloque, true),
+            2 => (FormaDeCursor.Bloque, false),
+            3 => (FormaDeCursor.Subrayado, true),
+            4 => (FormaDeCursor.Subrayado, false),
+            5 => (FormaDeCursor.Barra, true),
+            6 => (FormaDeCursor.Barra, false),
+            _ => (FormaDeCursor, CursorParpadea),
+        };
+    }
+
+    private void ModosAnsi(bool activar)
+    {
+        foreach (var p in _parametros)
+        {
+            switch (p[0])
+            {
+                case 4:
+                    Buffer.InsertMode = activar;
+                    break;
+
+                case 20:
+                    SaltoConRetorno = activar;
+                    break;
+            }
+        }
+    }
+
+    private void ModosDec(bool activar)
+    {
+        foreach (var p in _parametros)
+        {
+            switch (p[0])
             {
                 case 1:
                     ApplicationCursorKeys = activar;
+                    break;
+
+                case 6:
+                    Buffer.OriginMode = activar;
+                    Buffer.CursorX = 0;
+                    Buffer.CursorY = activar ? Buffer.ScrollTop : 0;
+                    break;
+
+                case 7:
+                    Buffer.AutoWrap = activar;
+                    break;
+
+                case 12:
+                    CursorParpadea = activar;
                     break;
 
                 case 25:
                     Buffer.CursorVisible = activar;
                     break;
 
-                case 1049 or 47 or 1047:
-                    UseAlternateScreen(activar);
+                case 47:
+                    UseAlternateScreen(activar, limpiarAlEntrar: false);
+                    break;
+
+                case 1047:
+                    UseAlternateScreen(activar, limpiarAlEntrar: true);
+                    break;
+
+                case 1048:
+                    if (activar) { GuardarCursor(); } else { RestaurarCursor(); }
+                    break;
+
+                case 1049:
+                    if (activar)
+                    {
+                        GuardarCursor();
+                        UseAlternateScreen(true, limpiarAlEntrar: true);
+                    }
+                    else
+                    {
+                        UseAlternateScreen(false, limpiarAlEntrar: false);
+                        RestaurarCursor();
+                    }
+
                     break;
 
                 case 2004:
                     BracketedPaste = activar;
                     break;
 
-                case 1000:
-                    MouseTrackingNormal = activar;
-                    break;
-
-                case 1002:
-                    MouseTrackingButtonEvent = activar;
-                    break;
-
-                case 1006:
-                    MouseTrackingSgr = activar;
-                    break;
+                case 9: _mouse9 = activar; break;
+                case 1000: _mouse1000 = activar; break;
+                case 1002: _mouse1002 = activar; break;
+                case 1003: _mouse1003 = activar; break;
+                case 1004: ReportarFoco = activar; break;
+                case 1005: _mouse1005 = activar; break;
+                case 1006: MouseTrackingSgr = activar; break;
+                case 1015: _mouse1015 = activar; break;
             }
         }
     }
 
-    private void UseAlternateScreen(bool usar)
+    /// <summary>Respuesta a DECRQM: 1 activo, 2 apagado, 0 desconocido.</summary>
+    private int EstadoDeModoDec(int modo)
+    {
+        bool? estado = modo switch
+        {
+            1 => ApplicationCursorKeys,
+            6 => Buffer.OriginMode,
+            7 => Buffer.AutoWrap,
+            12 => CursorParpadea,
+            25 => Buffer.CursorVisible,
+            47 or 1047 or 1049 => EnPantallaAlternativa,
+            1000 => _mouse1000,
+            1002 => _mouse1002,
+            1003 => _mouse1003,
+            1004 => ReportarFoco,
+            1006 => MouseTrackingSgr,
+            2004 => BracketedPaste,
+            _ => null,
+        };
+
+        return estado switch
+        {
+            true => 1,
+            false => 2,
+            null => 0,
+        };
+    }
+
+    private void GuardarCursor() =>
+        Buffer.Guardado = new CursorGuardado(
+            Buffer.CursorX, Buffer.CursorY, _foreground, _background, _flags,
+            _g0Grafico, _g1Grafico, _usandoG1, Buffer.OriginMode, Buffer.WrapPending);
+
+    private void RestaurarCursor()
+    {
+        if (Buffer.Guardado is not { } g)
+        {
+            Buffer.OriginMode = false;
+            Buffer.CursorX = 0;
+            Buffer.CursorY = 0;
+            return;
+        }
+
+        Buffer.CursorX = Math.Clamp(g.X, 0, Buffer.Columns - 1);
+        Buffer.CursorY = Math.Clamp(g.Y, 0, Buffer.Rows - 1);
+        Buffer.WrapPending = g.WrapPending;
+        Buffer.OriginMode = g.OriginMode;
+        _foreground = g.Foreground;
+        _background = g.Background;
+        _flags = g.Flags;
+        _g0Grafico = g.G0Grafico;
+        _g1Grafico = g.G1Grafico;
+        _usandoG1 = g.UsandoG1;
+        Buffer.FondoDeBorrado = _background;
+    }
+
+    private void UseAlternateScreen(bool usar, bool limpiarAlEntrar)
     {
         if (usar)
         {
-            if (_alternate is not null)
+            if (_alternate is null)
             {
-                return;
+                _alternate = new TerminalBuffer(_main.Columns, _main.Rows, scrollbackLimit: 0);
+            }
+            else if (limpiarAlEntrar)
+            {
+                _alternate.Clear();
             }
 
-            _savedX = Buffer.CursorX;
-            _savedY = Buffer.CursorY;
-            _alternate = new TerminalBuffer(Buffer.Columns, Buffer.Rows, scrollbackLimit: 0);
+            if (Buffer != _alternate)
+            {
+                _alternate.CursorX = _main.CursorX;
+                _alternate.CursorY = _main.CursorY;
+            }
+
+            CopiarModos(_main, _alternate);
             Buffer = _alternate;
         }
         else
@@ -468,66 +985,87 @@ public sealed class VtEmulator
                 return;
             }
 
+            CopiarModos(_alternate, _main);
             _alternate = null;
             Buffer = _main;
-            Buffer.CursorX = _savedX;
-            Buffer.CursorY = _savedY;
         }
+
+        Buffer.FondoDeBorrado = _background;
+    }
+
+    private static void CopiarModos(TerminalBuffer desde, TerminalBuffer hacia)
+    {
+        hacia.AutoWrap = desde.AutoWrap;
+        hacia.InsertMode = desde.InsertMode;
+        hacia.CursorVisible = desde.CursorVisible;
     }
 
     private void EraseInDisplay(int mode)
     {
+        var b = Buffer;
+
         switch (mode)
         {
             case 0:
-                Buffer.ClearLine(Buffer.CursorY, Buffer.CursorX);
-                for (var y = Buffer.CursorY + 1; y < Buffer.Rows; y++)
+                b.ClearLine(b.CursorY, b.CursorX);
+                for (var y = b.CursorY + 1; y < b.Rows; y++)
                 {
-                    Buffer.ClearLine(y);
+                    b.ClearLine(y);
                 }
 
                 break;
 
             case 1:
-                Buffer.ClearLine(Buffer.CursorY, 0, Buffer.CursorX);
-                for (var y = 0; y < Buffer.CursorY; y++)
+                b.ClearLine(b.CursorY, 0, b.CursorX);
+                for (var y = 0; y < b.CursorY; y++)
                 {
-                    Buffer.ClearLine(y);
+                    b.ClearLine(y);
                 }
 
                 break;
 
-            default:
-                for (var y = 0; y < Buffer.Rows; y++)
+            case 2:
+                for (var y = 0; y < b.Rows; y++)
                 {
-                    Buffer.ClearLine(y);
+                    b.ClearLine(y);
                 }
 
+                break;
+
+            case 3:
+                b.ClearScrollback();
                 break;
         }
+
+        b.WrapPending = false;
     }
 
     private void EraseInLine(int mode)
     {
+        var b = Buffer;
+
         switch (mode)
         {
-            case 0: Buffer.ClearLine(Buffer.CursorY, Buffer.CursorX); break;
-            case 1: Buffer.ClearLine(Buffer.CursorY, 0, Buffer.CursorX); break;
-            default: Buffer.ClearLine(Buffer.CursorY); break;
+            case 0: b.ClearLine(b.CursorY, b.CursorX); break;
+            case 1: b.ClearLine(b.CursorY, 0, b.CursorX); break;
+            case 2: b.ClearLine(b.CursorY); break;
         }
+
+        b.WrapPending = false;
     }
 
-    /// <summary>Atributos gráficos (SGR): colores y estilos.</summary>
-    private void ApplyGraphics(int[] args)
+    /// <summary>Atributos gráficos (SGR): colores y estilos. Acepta los subparámetros con dos puntos (<c>38:2::r:g:b</c>, <c>4:3</c>).</summary>
+    private void ApplyGraphics()
     {
-        if (args.Length == 0)
+        if (_parametros.Count == 0)
         {
-            args = [0];
+            _parametros.Add([0]);
         }
 
-        for (var i = 0; i < args.Length; i++)
+        for (var i = 0; i < _parametros.Count; i++)
         {
-            var code = args[i];
+            var p = _parametros[i];
+            var code = Math.Max(0, p[0]);
 
             switch (code)
             {
@@ -539,65 +1077,182 @@ public sealed class VtEmulator
 
                 case 1: _flags |= CellFlags.Bold; break;
                 case 2: _flags |= CellFlags.Dim; break;
-                case 4: _flags |= CellFlags.Underline; break;
-                case 7: _flags |= CellFlags.Inverse; break;
-                case 22: _flags &= ~(CellFlags.Bold | CellFlags.Dim); break;
-                case 24: _flags &= ~CellFlags.Underline; break;
-                case 27: _flags &= ~CellFlags.Inverse; break;
+                case 3: _flags |= CellFlags.Italic; break;
 
-                case >= 30 and <= 37: _foreground = (short)(code - 30); break;
-                case >= 40 and <= 47: _background = (short)(code - 40); break;
-                case >= 90 and <= 97: _foreground = (short)(code - 90 + 8); break;
-                case >= 100 and <= 107: _background = (short)(code - 100 + 8); break;
+                case 4:
+                    if (p.Length > 1 && p[1] == 0)
+                    {
+                        _flags &= ~CellFlags.Underline;
+                    }
+                    else
+                    {
+                        _flags |= CellFlags.Underline;
+                    }
+
+                    break;
+
+                case 5 or 6: _flags |= CellFlags.Blink; break;
+                case 7: _flags |= CellFlags.Inverse; break;
+                case 8: _flags |= CellFlags.Hidden; break;
+                case 9: _flags |= CellFlags.Strike; break;
+                case 21: _flags |= CellFlags.Underline; break;
+                case 22: _flags &= ~(CellFlags.Bold | CellFlags.Dim); break;
+                case 23: _flags &= ~CellFlags.Italic; break;
+                case 24: _flags &= ~CellFlags.Underline; break;
+                case 25: _flags &= ~CellFlags.Blink; break;
+                case 27: _flags &= ~CellFlags.Inverse; break;
+                case 28: _flags &= ~CellFlags.Hidden; break;
+                case 29: _flags &= ~CellFlags.Strike; break;
+
+                case >= 30 and <= 37: _foreground = code - 30; break;
+                case >= 40 and <= 47: _background = code - 40; break;
+                case >= 90 and <= 97: _foreground = code - 90 + 8; break;
+                case >= 100 and <= 107: _background = code - 100 + 8; break;
 
                 case 39: _foreground = TerminalCell.DefaultColor; break;
                 case 49: _background = TerminalCell.DefaultColor; break;
 
-                case 38 or 48:
+                case 38 or 48 or 58:
                     {
-                        var esFrente = code == 38;
-                        if (i + 1 < args.Length && args[i + 1] == 5 && i + 2 < args.Length)
+                        var color = LeerColorExtendido(ref i);
+
+                        if (color is { } c)
                         {
-                            var indice = (short)args[i + 2];
-                            if (esFrente) { _foreground = indice; } else { _background = indice; }
-                            i += 2;
-                        }
-                        else if (i + 4 < args.Length && args[i + 1] == 2)
-                        {
-                            var rgb = (short)(256 + ((args[i + 2] >> 3) << 10 |
-                                                     (args[i + 3] >> 3) << 5 |
-                                                     (args[i + 4] >> 3)));
-                            if (esFrente) { _foreground = rgb; } else { _background = rgb; }
-                            i += 4;
+                            if (code == 38) { _foreground = c; }
+                            else if (code == 48) { _background = c; }
                         }
 
                         break;
                     }
             }
         }
+
+        Buffer.FondoDeBorrado = _background;
     }
 
-    private void Osc(char c)
+    /// <summary>Lee <c>5;n</c> o <c>2;r;g;b</c>, sea en parámetros sueltos o como subparámetros.</summary>
+    private int? LeerColorExtendido(ref int i)
     {
-        if (c == '\a' || c == '\x1b')
+        var p = _parametros[i];
+
+        if (p.Length > 1)
         {
-            var texto = _sequence.ToString();
-            var corte = texto.IndexOf(';', StringComparison.Ordinal);
-
-            if (corte >= 0 && int.TryParse(texto[..corte], out var comando) &&
-                comando is 0 or 2)
+            // Forma con dos puntos: 38:5:n, 38:2:r:g:b o 38:2:espacio:r:g:b.
+            switch (p[1])
             {
-                Title = texto[(corte + 1)..];
+                case 5 when p.Length > 2:
+                    return Math.Clamp(p[2], 0, 255);
+
+                case 2 when p.Length >= 6:
+                    return TerminalCell.Rgb(Math.Max(0, p[3]), Math.Max(0, p[4]), Math.Max(0, p[5]));
+
+                case 2 when p.Length == 5:
+                    return TerminalCell.Rgb(Math.Max(0, p[2]), Math.Max(0, p[3]), Math.Max(0, p[4]));
+
+                default:
+                    return null;
             }
+        }
 
-            _sequence.Clear();
+        switch (Crudo(i + 1))
+        {
+            case 5 when i + 2 < _parametros.Count:
+                {
+                    var indice = Math.Clamp(Crudo(i + 2), 0, 255);
+                    i += 2;
+                    return indice;
+                }
 
-            // El terminador ST son 2 bytes (ESC y barra invertida): volviendo a Ground, la barra invertida caía como texto y se imprimía suelta.
-            _state = c == '\x1b' ? State.Escape : State.Ground;
+            case 2 when i + 4 < _parametros.Count:
+                {
+                    var rgb = TerminalCell.Rgb(Math.Max(0, Crudo(i + 2)), Math.Max(0, Crudo(i + 3)), Math.Max(0, Crudo(i + 4)));
+                    i += 4;
+                    return rgb;
+                }
+
+            default:
+                return null;
+        }
+    }
+
+    private void Osc(int c)
+    {
+        // El terminador ST son 2 bytes (ESC y barra invertida): volviendo a Ground, la barra invertida caía como texto y se imprimía suelta.
+        if (c is '\a' or 0x9c || c == 0x1b)
+        {
+            AplicarOsc();
+            _osc.Clear();
+            _state = c == 0x1b ? State.CadenaEscape : State.Ground;
             return;
         }
 
-        _sequence.Append(c);
+        if (c < 0x20)
+        {
+            return;
+        }
+
+        if (_osc.Length < MaximoDeCadena)
+        {
+            _osc.Append(char.ConvertFromUtf32(c));
+        }
+        else
+        {
+            _oscEsValido = false;
+        }
+    }
+
+    private void AplicarOsc()
+    {
+        if (!_oscEsValido)
+        {
+            return;
+        }
+
+        var texto = _osc.ToString();
+        var corte = texto.IndexOf(';', StringComparison.Ordinal);
+
+        if (corte < 0 || !int.TryParse(texto[..corte], out var comando))
+        {
+            return;
+        }
+
+        if (comando is 0 or 2)
+        {
+            Title = texto[(corte + 1)..];
+        }
+    }
+
+    private void Cadena(int c)
+    {
+        if (c == 0x1b)
+        {
+            _state = State.CadenaEscape;
+        }
+        else if (c == 0x9c)
+        {
+            _state = State.Ground;
+        }
+    }
+
+    /// <summary>DECSTR: vuelve los modos y atributos a su valor inicial sin borrar la pantalla.</summary>
+    private void ReinicioSuave()
+    {
+        _foreground = TerminalCell.DefaultColor;
+        _background = TerminalCell.DefaultColor;
+        _flags = CellFlags.None;
+        _g0Grafico = false;
+        _g1Grafico = false;
+        _usandoG1 = false;
+        ApplicationCursorKeys = false;
+        TecladoNumericoEnModoAplicacion = false;
+        Buffer.CursorVisible = true;
+        Buffer.AutoWrap = true;
+        Buffer.InsertMode = false;
+        Buffer.OriginMode = false;
+        Buffer.ScrollTop = 0;
+        Buffer.ScrollBottom = Buffer.Rows - 1;
+        Buffer.Guardado = null;
+        Buffer.FondoDeBorrado = TerminalCell.DefaultColor;
     }
 
     public void Reset()
@@ -608,17 +1263,26 @@ public sealed class VtEmulator
         ApplicationCursorKeys = false;
         BracketedPaste = false;
         TecladoNumericoEnModoAplicacion = false;
-        MouseTrackingNormal = false;
-        MouseTrackingButtonEvent = false;
+        _mouse9 = _mouse1000 = _mouse1002 = _mouse1003 = _mouse1005 = _mouse1015 = false;
         MouseTrackingSgr = false;
+        ReportarFoco = false;
+        SaltoConRetorno = false;
+        FormaDeCursor = FormaDeCursor.Bloque;
+        CursorParpadea = true;
         _g0Grafico = false;
         _g1Grafico = false;
         _usandoG1 = false;
-        _savedG0Grafico = false;
-        _savedG1Grafico = false;
-        _savedUsandoG1 = false;
+        _ultimoImpreso = -1;
         _alternate = null;
+        _state = State.Ground;
         Buffer = _main;
+        Buffer.FondoDeBorrado = TerminalCell.DefaultColor;
+        Buffer.CursorVisible = true;
+        Buffer.AutoWrap = true;
+        Buffer.InsertMode = false;
+        Buffer.OriginMode = false;
+        Buffer.Guardado = null;
+        Buffer.ResetTabs();
         Buffer.Clear();
     }
 

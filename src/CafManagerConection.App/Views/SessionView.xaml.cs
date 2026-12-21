@@ -1491,7 +1491,7 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         }
     }
 
-    /// <summary>Abre la barra de búsqueda sobre el terminal actual. La pide TerminalControl con Ctrl+F —el control de WinForms se queda con esa tecla antes de que llegue a la ventana—.</summary>
+    /// <summary>Abre la barra de búsqueda sobre el terminal actual. La pide TerminalControl con Ctrl+Shift+F —Ctrl+F queda para el servidor (less, vim, readline); el control de WinForms se queda con la combinación antes de que llegue a la ventana—.</summary>
     private void AbrirBusqueda()
     {
         if (_terminal is null)

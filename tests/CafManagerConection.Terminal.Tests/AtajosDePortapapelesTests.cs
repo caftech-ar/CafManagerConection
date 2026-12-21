@@ -91,8 +91,13 @@ public sealed class AtajosDePortapapelesTests
         Assert.Equal(Accion.AlServidor, Decidir(Keys.F12, control: true));
 
     [Fact]
-    public void Ctrl_F_abre_la_busqueda() =>
-        Assert.Equal(Accion.Buscar, Decidir(Keys.F, control: true));
+    public void Ctrl_Shift_F_abre_la_busqueda() =>
+        Assert.Equal(Accion.Buscar, Decidir(Keys.F, control: true, shift: true));
+
+    /// <summary>Ctrl+F es avance de página en less y vim, y avance de carácter en readline: PuTTY no la toca.</summary>
+    [Fact]
+    public void Ctrl_F_va_al_servidor() =>
+        Assert.Equal(Accion.AlServidor, Decidir(Keys.F, control: true));
 
     [Fact]
     public void Ctrl_Shift_A_selecciona_lo_visible() =>

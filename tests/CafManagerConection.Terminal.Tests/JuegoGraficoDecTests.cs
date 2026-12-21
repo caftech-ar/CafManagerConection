@@ -99,7 +99,8 @@ public class JuegoGraficoDecTests
     {
         var (emu, buf) = Nuevo();
 
-        Write(emu, $"{Esc}(%hola");
+        // ESC ( % 5 es el suplementario de DEC: el % es intermedio y el 5 cierra la secuencia.
+        Write(emu, $"{Esc}(%5hola");
 
         Assert.Equal("hola", buf.LineText(0));
     }

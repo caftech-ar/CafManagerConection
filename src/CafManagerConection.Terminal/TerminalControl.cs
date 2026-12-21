@@ -105,6 +105,7 @@ public sealed class TerminalControl : Control
         var nueva = new Font(fontFamily, fontSize);
         if (nueva.Name != _font.Name || Math.Abs(nueva.Size - _font.Size) > 0.01f)
         {
+            DescartarVariantes();
             _font.Dispose();
             _font = nueva;
             MeasureCell();
@@ -136,6 +137,7 @@ public sealed class TerminalControl : Control
 
         var nueva = new Font(_font.Name, destino);
 
+        DescartarVariantes();
         _font.Dispose();
         _font = nueva;
 
@@ -226,7 +228,8 @@ public sealed class TerminalControl : Control
             return;
         }
 
-        _buffer.Resize(columnas, filas);
+        _emulator.Resize(columnas, filas);
+        _buffer = _emulator.Buffer;
         SizeChangedInCells?.Invoke(this, new TerminalSize(columnas, filas));
         Invalidate();
     }
@@ -240,6 +243,12 @@ public sealed class TerminalControl : Control
     protected override void OnGotFocus(EventArgs e)
     {
         base.OnGotFocus(e);
+
+        if (_emulator.ReportarFoco)
+        {
+            UserInput?.Invoke(this, "\x1b[I"u8.ToArray());
+        }
+
         _cursorOn = true;
         _blink.Start();
         InvalidateCursor();
@@ -249,6 +258,11 @@ public sealed class TerminalControl : Control
     {
         base.OnLostFocus(e);
         _blink.Stop();
+
+        if (_emulator.ReportarFoco)
+        {
+            UserInput?.Invoke(this, "\x1b[O"u8.ToArray());
+        }
 
         InvalidateCursor();
     }
@@ -466,12 +480,6 @@ public sealed class TerminalControl : Control
                 x++;
             }
 
-            var texto = new StringBuilder(x - inicio);
-            for (var i = inicio; i < x; i++)
-            {
-                texto.Append(linea[i].Char);
-            }
-
             var frente = _palette.Resolve(celda.Foreground, false, celda.Flags);
             var fondo = _palette.Resolve(celda.Background, true, celda.Flags);
 
@@ -502,44 +510,170 @@ public sealed class TerminalControl : Control
                 g.FillRectangle(brush, rect);
             }
 
-            var estilo = FontStyle.Regular;
-            if (celda.Flags.HasFlag(CellFlags.Bold)) { estilo |= FontStyle.Bold; }
-            if (celda.Flags.HasFlag(CellFlags.Underline)) { estilo |= FontStyle.Underline; }
+            if (celda.Flags.HasFlag(CellFlags.Hidden))
+            {
+                continue;
+            }
 
-            using var fuente = estilo == FontStyle.Regular
-                ? null
-                : new Font(_font, estilo);
+            var tinta = desvanecido ? Color.FromArgb(210, frente) : frente;
+            var fuente = FuenteCon(celda.Flags);
 
-            TextRenderer.DrawText(
-                g, texto.ToString(), fuente ?? _font, rect.Location,
-                desvanecido ? Color.FromArgb(210, frente) : frente,
-                TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            DibujarTramo(g, linea, inicio, x, y, fuente, tinta);
         }
     }
 
+    /// <summary>
+    /// Dibuja un tramo con la misma presentación. Si es ASCII puro va de una vez; si no, carácter por
+    /// carácter en su columna: un glifo de la fuente de reemplazo tiene otro ancho y, dibujado como
+    /// cadena, corría todo lo que seguía y torcía los recuadros de mc y htop.
+    /// </summary>
+    private void DibujarTramo(Graphics g, TerminalCell[] linea, int desde, int hasta, int y, Font fuente, Color tinta)
+    {
+        var simple = true;
+
+        for (var i = desde; i < hasta && simple; i++)
+        {
+            var c = linea[i];
+            simple = c.Extra is null && c.Char is >= ' ' and < '\x7f' && (c.Flags & (CellFlags.Wide | CellFlags.WideTail)) == 0;
+        }
+
+        const TextFormatFlags formato = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+
+        if (simple)
+        {
+            var texto = new StringBuilder(hasta - desde);
+
+            for (var i = desde; i < hasta; i++)
+            {
+                texto.Append(linea[i].Char);
+            }
+
+            TextRenderer.DrawText(g, texto.ToString(), fuente, new Point(desde * _cellWidth, y), tinta, formato);
+            return;
+        }
+
+        for (var i = desde; i < hasta; i++)
+        {
+            var c = linea[i];
+
+            if (c.Flags.HasFlag(CellFlags.WideTail) || (c.Extra is null && c.Char is ' ' or '\0'))
+            {
+                continue;
+            }
+
+            var ancho = c.Flags.HasFlag(CellFlags.Wide) ? 2 : 1;
+            var celda = new Rectangle(i * _cellWidth, y, _cellWidth * ancho, _cellHeight);
+
+            if (c.Extra is null && DibujoDeCaja.Dibujar(g, c.Char, celda, tinta))
+            {
+                continue;
+            }
+
+            TextRenderer.DrawText(
+                g, c.Extra ?? c.Char.ToString(), fuente, celda, tinta,
+                formato | TextFormatFlags.HorizontalCenter | TextFormatFlags.Top);
+        }
+    }
+
+    private readonly Dictionary<FontStyle, Font> _variantes = [];
+
+    private Font FuenteCon(CellFlags flags)
+    {
+        var estilo = FontStyle.Regular;
+        if (flags.HasFlag(CellFlags.Bold)) { estilo |= FontStyle.Bold; }
+        if (flags.HasFlag(CellFlags.Italic)) { estilo |= FontStyle.Italic; }
+        if (flags.HasFlag(CellFlags.Underline)) { estilo |= FontStyle.Underline; }
+        if (flags.HasFlag(CellFlags.Strike)) { estilo |= FontStyle.Strikeout; }
+
+        if (estilo == FontStyle.Regular)
+        {
+            return _font;
+        }
+
+        if (!_variantes.TryGetValue(estilo, out var fuente))
+        {
+            fuente = new Font(_font, estilo);
+            _variantes[estilo] = fuente;
+        }
+
+        return fuente;
+    }
+
+    private void DescartarVariantes()
+    {
+        foreach (var fuente in _variantes.Values)
+        {
+            fuente.Dispose();
+        }
+
+        _variantes.Clear();
+    }
+
     private static bool MismaPresentacion(TerminalCell a, TerminalCell b) =>
-        a.Foreground == b.Foreground && a.Background == b.Background && a.Flags == b.Flags;
+        a.Foreground == b.Foreground && a.Background == b.Background
+        && (a.Flags & ~(CellFlags.Wide | CellFlags.WideTail)) == (b.Flags & ~(CellFlags.Wide | CellFlags.WideTail));
+
+    private Rectangle RectanguloDelCursor()
+    {
+        var x = Math.Clamp(_buffer.CursorX, 0, _buffer.Columns - 1);
+        var y = Math.Clamp(_buffer.CursorY, 0, _buffer.Rows - 1);
+        var ancho = _buffer.At(y, x).Flags.HasFlag(CellFlags.Wide) ? 2 : 1;
+
+        return new Rectangle(x * _cellWidth, y * _cellHeight, _cellWidth * ancho, _cellHeight);
+    }
 
     private void DrawCursor(Graphics g, int desplazado)
     {
-        if (!_buffer.CursorVisible || !_cursorOn || !Focused || desplazado > 0)
+        if (!_buffer.CursorVisible || desplazado > 0)
         {
             return;
         }
 
-        var rect = new Rectangle(
-            _buffer.CursorX * _cellWidth,
-            _buffer.CursorY * _cellHeight,
-            _cellWidth,
-            _cellHeight);
+        var rect = RectanguloDelCursor();
+
+        // Sin foco se dibuja el contorno, como PuTTY: así se ve dónde quedó el cursor al volver.
+        if (!Focused)
+        {
+            using var pluma = new Pen(_palette.Foreground);
+            g.DrawRectangle(pluma, rect.X, rect.Y, rect.Width - 1, rect.Height - 1);
+            return;
+        }
+
+        if (!_cursorOn)
+        {
+            return;
+        }
 
         using var brush = new SolidBrush(_palette.Foreground);
+
+        switch (_emulator.FormaDeCursor)
+        {
+            case FormaDeCursor.Subrayado:
+                g.FillRectangle(brush, rect.X, rect.Bottom - 2, rect.Width, 2);
+                return;
+
+            case FormaDeCursor.Barra:
+                g.FillRectangle(brush, rect.X, rect.Y, 2, rect.Height);
+                return;
+        }
+
         g.FillRectangle(brush, rect);
 
-        var bajo = _buffer.At(_buffer.CursorY, _buffer.CursorX);
+        var bajo = _buffer.At(Math.Clamp(_buffer.CursorY, 0, _buffer.Rows - 1), Math.Clamp(_buffer.CursorX, 0, _buffer.Columns - 1));
+
+        if (bajo.Flags.HasFlag(CellFlags.Hidden) || bajo.Flags.HasFlag(CellFlags.WideTail))
+        {
+            return;
+        }
+
+        if (bajo.Extra is null && DibujoDeCaja.Dibujar(g, bajo.Char, rect, _palette.Background))
+        {
+            return;
+        }
+
         TextRenderer.DrawText(
-            g, bajo.Char.ToString(), _font, rect.Location, _palette.Background,
-            TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            g, bajo.Extra ?? bajo.Char.ToString(), FuenteCon(bajo.Flags), rect, _palette.Background,
+            TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.HorizontalCenter | TextFormatFlags.Top);
     }
 
     private void InvalidateCursor()
@@ -549,11 +683,9 @@ public sealed class TerminalControl : Control
             return;
         }
 
-        Invalidate(new Rectangle(
-            _buffer.CursorX * _cellWidth,
-            _buffer.CursorY * _cellHeight,
-            _cellWidth + 1,
-            _cellHeight + 1));
+        var rect = RectanguloDelCursor();
+        rect.Inflate(1, 1);
+        Invalidate(rect);
     }
 
     private void SafeInvalidate()
@@ -632,15 +764,11 @@ public sealed class TerminalControl : Control
                 case Keys.V: return AccionDeTeclado.Pegar;
                 case Keys.A: return AccionDeTeclado.SeleccionarLoVisible;
                 case Keys.P: return AccionDeTeclado.Paleta;
+                case Keys.F: return AccionDeTeclado.Buscar;
 
                 case Keys.PageUp or Keys.Home: return AccionDeTeclado.HistorialAlPrincipio;
                 case Keys.PageDown or Keys.End: return AccionDeTeclado.HistorialAlFinal;
             }
-        }
-
-        if (control && !shift && tecla == Keys.F)
-        {
-            return AccionDeTeclado.Buscar;
         }
 
         if (shift && !control && tecla is Keys.PageUp or Keys.PageDown)
@@ -685,10 +813,77 @@ public sealed class TerminalControl : Control
             e.KeyCode, e.Control, e.Alt, e.Shift,
             _emulator.ApplicationCursorKeys, _emulator.TecladoNumericoEnModoAplicacion);
 
+        // Alt sola (no AltGr, que llega como Ctrl+Alt) es Meta: ESC y el carácter que daría la tecla sin Alt.
+        if (bytes is null && e.Alt && !e.Control && CaracterDeLaTecla(e.KeyCode, e.Shift) is { } texto)
+        {
+            bytes = KeyboardMapper.MapText(texto, alt: true);
+        }
+
         if (bytes is not null)
         {
             UserInput?.Invoke(this, bytes);
             e.Handled = e.SuppressKeyPress = true;
+            VolverAlFinal();
+        }
+    }
+
+    /// <summary>Lo que escribiría la tecla con el diseño de teclado actual, sin Alt ni Ctrl.</summary>
+    private static string? CaracterDeLaTecla(Keys tecla, bool shift)
+    {
+        if (tecla is Keys.Menu or Keys.ShiftKey or Keys.ControlKey or Keys.LMenu or Keys.RMenu)
+        {
+            return null;
+        }
+
+        var estado = new byte[256];
+
+        if (shift)
+        {
+            estado[(int)Keys.ShiftKey] = 0x80;
+        }
+
+        if (Control.IsKeyLocked(Keys.CapsLock))
+        {
+            estado[(int)Keys.CapsLock] = 0x01;
+        }
+
+        var salida = new StringBuilder(8);
+        var layout = NativeMethods.GetKeyboardLayout(0);
+        var escaneo = NativeMethods.MapVirtualKeyEx((uint)tecla, 0, layout);
+
+        // El bit 2 de los flags evita que ToUnicodeEx altere el estado de las teclas muertas.
+        var n = NativeMethods.ToUnicodeEx((uint)tecla, escaneo, estado, salida, salida.Capacity, 4, layout);
+
+        if (n <= 0)
+        {
+            return null;
+        }
+
+        var texto = salida.ToString(0, n);
+
+        return texto.Length > 0 && !char.IsControl(texto[0]) ? texto : null;
+    }
+
+    private static class NativeMethods
+    {
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        public static extern IntPtr GetKeyboardLayout(uint idThread);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        public static extern uint MapVirtualKeyEx(uint uCode, uint uMapType, IntPtr dwhkl);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        public static extern int ToUnicodeEx(
+            uint wVirtKey, uint wScanCode, byte[] lpKeyState, StringBuilder pwszBuff, int cchBuff, uint wFlags, IntPtr dwhkl);
+    }
+
+    /// <summary>Al teclear, la vista vuelve a lo último, como en PuTTY.</summary>
+    private void VolverAlFinal()
+    {
+        if (_scrollOffset != 0)
+        {
+            _scrollOffset = 0;
+            Invalidate();
         }
     }
 
@@ -735,6 +930,7 @@ public sealed class TerminalControl : Control
 
         UserInput?.Invoke(this, KeyboardMapper.MapText(e.KeyChar, alt: false));
         e.Handled = true;
+        VolverAlFinal();
     }
 
     // Con la barra y el punto entre los separadores, /etc/nginx/nginx.conf se partiría al doble clic en vez de seleccionarse entero.
@@ -832,6 +1028,21 @@ public sealed class TerminalControl : Control
         var shift = ModifierKeys.HasFlag(Keys.Shift);
         var control = ModifierKeys.HasFlag(Keys.Control);
 
+        // Con la aplicación pidiendo el mouse (mc, htop, vim con mouse=a) el clic es de ella; Shift lo
+        // recupera para seleccionar, como en xterm y PuTTY.
+        if (ReportaMouse)
+        {
+            if (!shift && BotonDe(e.Button) is { } boton)
+            {
+                LimpiarSeleccion();
+                _botonReportado = boton;
+                ReportarMouse(EventoDeMouse.Presion, boton, e.Location);
+                return;
+            }
+
+            shift = false;
+        }
+
         var clics = e.Button == MouseButtons.Left ? ContarClics(ToCell(e.Location)) : 1;
 
         switch (DecidirMouse(e.Button, shift, control, clics))
@@ -866,6 +1077,40 @@ public sealed class TerminalControl : Control
             case AccionDeMouse.Menu:
                 MostrarMenu(e.Location);
                 break;
+        }
+    }
+
+    private BotonDeMouse? _botonReportado;
+    private Point _ultimaCeldaReportada = new(-1, -1);
+
+    /// <summary>La aplicación pidió el mouse y se está viendo la pantalla en vivo, no el historial.</summary>
+    private bool ReportaMouse => _emulator.ModoDeMouse != ModoDeMouse.Ninguno && _scrollOffset == 0;
+
+    private static BotonDeMouse? BotonDe(MouseButtons boton) => boton switch
+    {
+        MouseButtons.Left => BotonDeMouse.Izquierdo,
+        MouseButtons.Middle => BotonDeMouse.Medio,
+        MouseButtons.Right => BotonDeMouse.Derecho,
+        _ => null,
+    };
+
+    private Point CeldaDePantalla(Point p) => new(
+        Math.Clamp(p.X / Math.Max(1, _cellWidth), 0, _buffer.Columns - 1),
+        Math.Clamp(p.Y / Math.Max(1, _cellHeight), 0, _buffer.Rows - 1));
+
+    private void ReportarMouse(EventoDeMouse evento, BotonDeMouse boton, Point punto)
+    {
+        var celda = CeldaDePantalla(punto);
+        _ultimaCeldaReportada = celda;
+
+        var bytes = ReporteDeMouse.Armar(
+            _emulator.ModoDeMouse, _emulator.CodificacionDeMouse, evento, boton,
+            celda.X, celda.Y,
+            ModifierKeys.HasFlag(Keys.Shift), ModifierKeys.HasFlag(Keys.Alt), ModifierKeys.HasFlag(Keys.Control));
+
+        if (bytes is not null)
+        {
+            UserInput?.Invoke(this, bytes);
         }
     }
 
@@ -923,6 +1168,17 @@ public sealed class TerminalControl : Control
             return;
         }
 
+        if (ReportaMouse && (_botonReportado is not null || e.Button == MouseButtons.None))
+        {
+            // Sólo al cambiar de celda: el movimiento en píxeles inundaba el canal.
+            if (CeldaDePantalla(e.Location) != _ultimaCeldaReportada)
+            {
+                ReportarMouse(EventoDeMouse.Movimiento, _botonReportado ?? BotonDeMouse.Ninguno, e.Location);
+            }
+
+            return;
+        }
+
         if (e.Button == MouseButtons.Left && _selectionStart is not null)
         {
             AcompanarSeleccion(e.Y);
@@ -952,6 +1208,18 @@ public sealed class TerminalControl : Control
         {
             _arrastrandoBarra = false;
             Invalidate();
+            return;
+        }
+
+        if (_botonReportado is { } reportado && BotonDe(e.Button) == reportado)
+        {
+            _botonReportado = null;
+
+            if (ReportaMouse)
+            {
+                ReportarMouse(EventoDeMouse.Suelte, reportado, e.Location);
+            }
+
             return;
         }
 
@@ -991,7 +1259,30 @@ public sealed class TerminalControl : Control
             return;
         }
 
-        DesplazarElHistorial(e.Delta > 0 ? 3 : -3);
+        var muescas = Math.Max(1, Math.Abs(e.Delta) / 120);
+        var arriba = e.Delta > 0;
+
+        if (!ModifierKeys.HasFlag(Keys.Shift))
+        {
+            if (ReportaMouse)
+            {
+                for (var i = 0; i < muescas; i++)
+                {
+                    ReportarMouse(EventoDeMouse.Presion, arriba ? BotonDeMouse.RuedaArriba : BotonDeMouse.RuedaAbajo, e.Location);
+                }
+
+                return;
+            }
+
+            // La pantalla alternativa no tiene historial: la rueda se vuelve flechas, y less, man o vim se desplazan.
+            if (_emulator.EnPantallaAlternativa)
+            {
+                UserInput?.Invoke(this, KeyboardMapper.FlechasDeRueda(arriba, 3 * muescas, _emulator.ApplicationCursorKeys));
+                return;
+            }
+        }
+
+        DesplazarElHistorial(arriba ? 3 * muescas : -3 * muescas);
     }
 
     /// <summary>Desplaza el historial a pedido del usuario, soltando la selección que hubiera.</summary>
@@ -1336,7 +1627,7 @@ public sealed class TerminalControl : Control
 
         foreach (var celda in linea)
         {
-            sb.Append(celda.Char);
+            celda.AppendTo(sb);
         }
 
         while (sb.Length > 0 && sb[^1] == ' ')
@@ -1390,7 +1681,7 @@ public sealed class TerminalControl : Control
 
             for (var x = desde; x <= hasta && x < linea.Length; x++)
             {
-                sb.Append(linea[x].Char);
+                linea[x].AppendTo(sb);
             }
 
             while (sb.Length > 0 && sb[^1] == ' ')
@@ -1467,6 +1758,7 @@ public sealed class TerminalControl : Control
         {
             _blink.Stop();
             _blink.Dispose();
+            DescartarVariantes();
             _font.Dispose();
             _menu?.Dispose();
         }

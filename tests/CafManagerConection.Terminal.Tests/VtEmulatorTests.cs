@@ -400,7 +400,7 @@ public class VtEmulatorTests
     {
         var (emu, buf) = Nuevo();
 
-        Write(emu, "antes\x1b[999;999Zdespués");
+        Write(emu, "antes\x1b[999;999ydespués");
 
         Assert.Contains("antes", Linea(buf, 0), StringComparison.Ordinal);
         Assert.DoesNotContain("999", Linea(buf, 0), StringComparison.Ordinal);

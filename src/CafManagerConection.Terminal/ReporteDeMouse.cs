@@ -1,0 +1,135 @@
+using System.Text;
+
+namespace CafManagerConection.Terminal;
+
+/// <summary>Qué eventos del mouse pidió la aplicación remota.</summary>
+public enum ModoDeMouse
+{
+    Ninguno,
+
+    /// <summary><c>?9</c>: sólo el clic, sin modificadoras.</summary>
+    X10,
+
+    /// <summary><c>?1000</c>: clic y suelte.</summary>
+    Normal,
+
+    /// <summary><c>?1002</c>: además, el arrastre con un botón apretado.</summary>
+    Arrastre,
+
+    /// <summary><c>?1003</c>: además, todo movimiento.</summary>
+    Todo,
+}
+
+/// <summary>Cómo viajan las coordenadas.</summary>
+public enum CodificacionDeMouse
+{
+    /// <summary>Un byte por valor, más 32: tope en la columna 223.</summary>
+    X10,
+
+    /// <summary><c>?1005</c>: como X10 pero en UTF-8.</summary>
+    Utf8,
+
+    /// <summary><c>?1006</c>: decimal, con suelte distinguible.</summary>
+    Sgr,
+
+    /// <summary><c>?1015</c>: decimal, al estilo urxvt.</summary>
+    Urxvt,
+}
+
+public enum BotonDeMouse
+{
+    Izquierdo = 0,
+    Medio = 1,
+    Derecho = 2,
+    Ninguno = 3,
+    RuedaArriba = 64,
+    RuedaAbajo = 65,
+}
+
+public enum EventoDeMouse
+{
+    Presion,
+    Suelte,
+    Movimiento,
+}
+
+/// <summary>Arma el reporte de mouse de xterm.</summary>
+public static class ReporteDeMouse
+{
+    /// <summary>Bytes a mandar, o <c>null</c> si el modo activo no reporta ese evento.</summary>
+    /// <param name="columna">Columna, desde 0.</param>
+    /// <param name="fila">Fila, desde 0.</param>
+    public static byte[]? Armar(
+        ModoDeMouse modo, CodificacionDeMouse codificacion, EventoDeMouse evento, BotonDeMouse boton,
+        int columna, int fila, bool shift, bool alt, bool control)
+    {
+        if (modo == ModoDeMouse.Ninguno)
+        {
+            return null;
+        }
+
+        var esRueda = boton is BotonDeMouse.RuedaArriba or BotonDeMouse.RuedaAbajo;
+
+        switch (evento)
+        {
+            case EventoDeMouse.Suelte when modo == ModoDeMouse.X10 || esRueda:
+                return null;
+
+            case EventoDeMouse.Movimiento when modo is ModoDeMouse.X10 or ModoDeMouse.Normal:
+                return null;
+
+            case EventoDeMouse.Movimiento when modo == ModoDeMouse.Arrastre && boton == BotonDeMouse.Ninguno:
+                return null;
+        }
+
+        var codigo = (int)boton;
+
+        if (evento == EventoDeMouse.Suelte && codificacion != CodificacionDeMouse.Sgr)
+        {
+            codigo = 3;
+        }
+
+        if (evento == EventoDeMouse.Movimiento)
+        {
+            codigo += 32;
+        }
+
+        if (modo != ModoDeMouse.X10)
+        {
+            if (shift) { codigo += 4; }
+            if (alt) { codigo += 8; }
+            if (control) { codigo += 16; }
+        }
+
+        var x = Math.Max(0, columna) + 1;
+        var y = Math.Max(0, fila) + 1;
+
+        switch (codificacion)
+        {
+            case CodificacionDeMouse.Sgr:
+                return Encoding.ASCII.GetBytes(
+                    $"\x1b[<{codigo};{x};{y}{(evento == EventoDeMouse.Suelte ? 'm' : 'M')}");
+
+            case CodificacionDeMouse.Urxvt:
+                return Encoding.ASCII.GetBytes($"\x1b[{codigo + 32};{x};{y}M");
+
+            case CodificacionDeMouse.Utf8:
+                {
+                    var sb = new StringBuilder("\x1b[M");
+                    sb.Append((char)(codigo + 32));
+                    sb.Append((char)Math.Min(x + 32, 2047));
+                    sb.Append((char)Math.Min(y + 32, 2047));
+                    return Encoding.UTF8.GetBytes(sb.ToString());
+                }
+
+            default:
+                // Fuera de 223 el byte no entra: xterm no reporta, y mandar basura confunde a la aplicación.
+                if (x > 223 || y > 223)
+                {
+                    return null;
+                }
+
+                return [0x1b, (byte)'[', (byte)'M', (byte)(codigo + 32), (byte)(x + 32), (byte)(y + 32)];
+        }
+    }
+}

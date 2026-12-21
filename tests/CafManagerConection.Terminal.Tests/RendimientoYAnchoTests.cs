@@ -163,18 +163,17 @@ public class RendimientoYAnchoTests
     }
 
     [Fact]
-    public void Un_caracter_cjk_ocupa_una_celda_y_esta_es_la_limitacion_conocida()
+    public void Un_caracter_cjk_ocupa_dos_celdas_como_cuenta_wcwidth()
     {
-        // Limitación conocida: el emulador trata los caracteres CJK de ancho doble como de
-        // ancho simple.
         var (emu, buf) = Nuevo();
 
         emu.Write(Encoding.UTF8.GetBytes("日本語"));
 
-        Assert.Equal(3, buf.CursorX);
+        Assert.Equal(6, buf.CursorX);
         Assert.Equal('日', buf.At(0, 0).Char);
-        Assert.Equal('本', buf.At(0, 1).Char);
-        Assert.Equal('語', buf.At(0, 2).Char);
+        Assert.True(buf.At(0, 1).Flags.HasFlag(CellFlags.WideTail));
+        Assert.Equal('本', buf.At(0, 2).Char);
+        Assert.Equal('語', buf.At(0, 4).Char);
     }
 
     [Fact]

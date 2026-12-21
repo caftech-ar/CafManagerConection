@@ -44,6 +44,11 @@ public static class BotonConIcono
         boton.Content = ConIcono(boton, clave, boton.Content as string ?? string.Empty);
     }
 
+    /// <summary>Arma el contenido del botón: el icono y, si hay, el texto, los dos del color del botón.</summary>
+    /// <param name="boton">El botón, del que toman el color.</param>
+    /// <param name="clave">La clave del icono.</param>
+    /// <param name="texto">El texto que tenía el botón; vacío para dejar sólo el icono.</param>
+    /// <returns>La fila con el icono y el texto.</returns>
     private static UIElement ConIcono(ButtonBase boton, string clave, string texto)
     {
         var icono = new IconoVectorial
@@ -63,7 +68,13 @@ public static class BotonConIcono
 
         if (texto.Length > 0)
         {
-            fila.Children.Add(new TextBlock { Text = texto, VerticalAlignment = VerticalAlignment.Center });
+            var leyenda = new TextBlock { Text = texto, VerticalAlignment = VerticalAlignment.Center };
+
+            leyenda.SetBinding(
+                TextBlock.ForegroundProperty,
+                new Binding(nameof(Control.Foreground)) { Source = boton });
+
+            fila.Children.Add(leyenda);
         }
 
         return fila;

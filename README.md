@@ -1,8 +1,9 @@
 # CafManagerConection (CMC)
 
 Administrador de servidores para Windows: sesiones RDP y SSH en pestañas, con carpetas, herencia de
-credenciales y entradas web. Interfaz WPF; el terminal y el cliente RDP van alojados con
-`WindowsFormsHost`, que es lo único para lo que se conserva WinForms. Versión 0.2.3.
+credenciales y entradas web. Interfaz WPF con los colores y controles de WPF-UI; el terminal y el
+cliente RDP van alojados con `WindowsFormsHost`, que es lo único para lo que se conserva WinForms.
+Versión 0.3.0.
 
 Cuatro clases de afirmación de este documento se cruzan contra el código en cada corrida de las
 pruebas: la versión que declara, los nombres de tarea que menciona, los atajos que lista y las
@@ -22,7 +23,7 @@ Platform ────────────► UseCases          inventario de
 Rdp ─────────────────► UseCases          ActiveX de Windows por enlace tardío
 Ssh ─────────────────► UseCases          SSH.NET
 Terminal ────────────► UseCases          emulador VT propio
-App ─────────────────► los ocho          WPF · OxyPlot.Wpf
+App ─────────────────► los ocho          WPF · WPF-UI · OxyPlot.Wpf
 ```
 
 Ningún adaptador referencia a otro: cuando dos necesitan hablar, el puerto se declara en
@@ -190,15 +191,14 @@ lo único para lo que existe. La comparación vive en `HostKeyPolicy.YaEsConocid
 prueba. Y es ordinal y sensible a mayúsculas, porque la huella es base64 y ahí una minúscula y su
 mayúscula son valores distintos.
 
-**Mica en WPF no se enciende con un solo atributo, son cuatro pasos.**
-`DWMWA_SYSTEMBACKDROP_TYPE` sin extender el marco no dibuja nada en el área cliente, y extenderlo
-con `DwmExtendFrameIntoClientArea` sin vaciar además el `BackgroundColor` del `CompositionTarget`
-deja el panel lateral negro: WPF pinta ahí su propio fondo opaco antes que DWM. Recién con los
-cuatro —modo oscuro, backdrop, marco extendido y fondo vaciado— aparece el tinte. Están en
-`Temas.AplicarFondoMica`, y si DWM no concede el backdrop el fondo se deja opaco a propósito:
-transparentar sin nada detrás deja la ventana negra, que es peor que no tener Mica. Extender el
-marco a toda el área cliente además saca ClearType de todo el texto y engrosa el del terminal, que
-es una ventana GDI hija.
+**El tema de WPF-UI se cambia a mano, sin `ApplicationThemeManager.Apply`.** Ese método, además
+de cambiar los colores, le quita a la ventana principal el título, el icono y el menú del sistema y
+le fija el fondo como valor local. `Temas.Aplicar` reemplaza el `ThemesDictionary` y la paleta
+propia entre los diccionarios de la aplicación, aplica el acento con
+`ApplicationAccentColorManager` y deja siempre el fondo sólido: sin Mica, que saca ClearType del
+texto y engrosa el del terminal. Las claves de la paleta que vienen de WPF-UI son pinceles con
+`Color="{DynamicResource …}"` y no alias `<StaticResource>`: ese alias, como entrada de un
+diccionario compilado, falla con MC1000 si es el primero y en ejecución no resuelve nada.
 
 **Con `UseWPF` y `UseWindowsForms` juntos, decenas de nombres quedan ambiguos** —`Point`,
 `UserControl`, `ContextMenu`, `KeyEventArgs`, `DragEventArgs`—. Se resuelve quitando
@@ -387,5 +387,5 @@ DEALINGS IN THE SOFTWARE.
 
 ### Paquetes
 
-`Dapper`, `Microsoft.Data.Sqlite`, `Serilog`, `Serilog.Sinks.File`, `SSH.NET` y `OxyPlot.Wpf`, cada
-uno bajo su propia licencia.
+`Dapper`, `Microsoft.Data.Sqlite`, `Serilog`, `Serilog.Sinks.File`, `SSH.NET`, `OxyPlot.Wpf` y
+`WPF-UI`, cada uno bajo su propia licencia.

@@ -198,8 +198,10 @@
                            VerticalAlignment="Center" Margin="0,0,12,0"
                            TextTrimming="CharacterEllipsis" MaxWidth="320" />
 
-                <Button Content="Actualizar" Style="{StaticResource BotonSecundario}"
-                        MinWidth="100" Click="AlActualizar" />
+                <Button temas:BotonConIcono.Clave="{x:Static temas:IconosDeLaInterfaz.Refrescar}"
+                        Style="{StaticResource BotonSecundario}"
+                        ToolTip="Actualizar"
+                        Width="30" Padding="0" Click="AlActualizar" />
 
                 <Button Content="Cerrar" Style="{StaticResource BotonPrimario}"
                         IsCancel="True" MinWidth="90" Margin="8,0,0,0" />

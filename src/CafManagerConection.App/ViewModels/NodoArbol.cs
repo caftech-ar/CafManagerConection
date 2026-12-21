@@ -27,6 +27,7 @@ public sealed class NodoArbol : INotifyPropertyChanged
 
     private bool _expandido;
     private bool _seleccionado;
+    private bool _contieneLaSeleccion;
     private SessionState? _estadoSesion;
     private Etiqueta? _etiquetaPropia;
 
@@ -117,6 +118,13 @@ public sealed class NodoArbol : INotifyPropertyChanged
     {
         get => _seleccionado;
         set => Asignar(ref _seleccionado, value);
+    }
+
+    /// <summary>Indica si uno de sus hijos directos es el elemento seleccionado en el árbol.</summary>
+    public bool ContieneLaSeleccion
+    {
+        get => _contieneLaSeleccion;
+        set => Asignar(ref _contieneLaSeleccion, value);
     }
 
     public SessionState? EstadoSesion

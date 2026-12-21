@@ -1,14 +1,14 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <SolidColorBrush x:Key="Fondo" Color="#FFFFFFFF" />
-    <SolidColorBrush x:Key="Texto" Color="#FF09090B" />
-    <SolidColorBrush x:Key="TextoTenue" Color="#FF71717A" />
-    <SolidColorBrush x:Key="Borde" Color="#FFE4E4E7" />
-    <SolidColorBrush x:Key="Apagado" Color="#FFF4F4F5" />
-    <SolidColorBrush x:Key="BordeFuerte" Color="#FFA1A1AA" />
-    <SolidColorBrush x:Key="Lateral" Color="#FFF4F4F5" />
-    <SolidColorBrush x:Key="Seleccion" Color="#FFE4E4E7" />
+    <SolidColorBrush x:Key="Fondo" Color="{DynamicResource ApplicationBackgroundColor}" />
+    <SolidColorBrush x:Key="Texto" Color="{DynamicResource TextFillColorPrimary}" />
+    <SolidColorBrush x:Key="TextoTenue" Color="{DynamicResource TextFillColorSecondary}" />
+    <SolidColorBrush x:Key="Borde" Color="{DynamicResource ControlStrokeColorSecondary}" />
+    <SolidColorBrush x:Key="Apagado" Color="{DynamicResource SubtleFillColorTertiary}" />
+    <SolidColorBrush x:Key="BordeFuerte" Color="{DynamicResource ControlStrongStrokeColorDefault}" />
+    <SolidColorBrush x:Key="Lateral" Color="{DynamicResource SolidBackgroundFillColorSecondary}" />
+    <SolidColorBrush x:Key="Seleccion" Color="{DynamicResource ControlAltFillColorQuarternary}" />
 
     <SolidColorBrush x:Key="Primario" Color="#FF2563EB" />
     <SolidColorBrush x:Key="PrimarioTexto" Color="#FFFFFFFF" />

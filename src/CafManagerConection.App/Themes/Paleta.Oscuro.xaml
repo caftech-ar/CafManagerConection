@@ -1,18 +1,19 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <SolidColorBrush x:Key="Fondo" Color="#FF18181B" />
-    <SolidColorBrush x:Key="Texto" Color="#FFFAFAFA" />
-    <SolidColorBrush x:Key="TextoTenue" Color="#FFA1A1AA" />
-    <SolidColorBrush x:Key="Borde" Color="#FF3F3F46" />
-    <SolidColorBrush x:Key="Apagado" Color="#FF27272A" />
-    <SolidColorBrush x:Key="BordeFuerte" Color="#FF52525B" />
-    <SolidColorBrush x:Key="Lateral" Color="#FF111113" />
-    <SolidColorBrush x:Key="Seleccion" Color="#FF3F3F46" />
+    <SolidColorBrush x:Key="Fondo" Color="{DynamicResource ApplicationBackgroundColor}" />
+    <SolidColorBrush x:Key="Texto" Color="{DynamicResource TextFillColorPrimary}" />
+    <SolidColorBrush x:Key="TextoTenue" Color="{DynamicResource TextFillColorSecondary}" />
+    <SolidColorBrush x:Key="Borde" Color="{DynamicResource ControlStrokeColorSecondary}" />
+    <SolidColorBrush x:Key="Apagado" Color="{DynamicResource SubtleFillColorTertiary}" />
+    <SolidColorBrush x:Key="BordeFuerte" Color="{DynamicResource ControlStrongStrokeColorDefault}" />
+    <SolidColorBrush x:Key="Lateral" Color="{DynamicResource SolidBackgroundFillColorSecondary}" />
+    <SolidColorBrush x:Key="Seleccion" Color="{DynamicResource ControlAltFillColorQuarternary}" />
 
-    <SolidColorBrush x:Key="Primario" Color="#FF3B82F6" />
+    <!-- 4,5:1 sobre el fondo oscuro de WPF-UI (#202020) -->
+    <SolidColorBrush x:Key="Primario" Color="#FF3F84F6" />
     <SolidColorBrush x:Key="PrimarioTexto" Color="#FFFFFFFF" />
-    <SolidColorBrush x:Key="Destructivo" Color="#FFEF4444" />
+    <SolidColorBrush x:Key="Destructivo" Color="#FFF04B4B" />
 
     <SolidColorBrush x:Key="MedidaNormal" Color="#FF22C55E" />
     <SolidColorBrush x:Key="MedidaAdvertencia" Color="#FFFBBF24" />

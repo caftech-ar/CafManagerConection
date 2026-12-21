@@ -3,15 +3,93 @@ using System.Runtime.Versioning;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Threading;
 using CafManagerConection.App.Themes;
 
 namespace CafManagerConection.App.Views;
 
-/// <summary>Barra de acciones de una sesión SSH.</summary>
+/// <summary>Barra de acciones de una sesión, que flota arriba al centro, y sus acciones de SSH.</summary>
 [SupportedOSPlatform("windows")]
 public partial class SessionView
 {
+    /// <summary>Alto, en píxeles independientes del dispositivo, de la franja de arriba de la sesión que hace aparecer la barra.</summary>
+    private const double FranjaQueMuestraLaBarra = 24;
+
+    /// <summary>Cuánto sigue a la vista la barra después de que el puntero sale de ella y de la franja.</summary>
+    private const long PermanenciaDeLaBarraMs = 2000;
+
+    private readonly DispatcherTimer _vigiaDelPuntero = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private long _punteroCercaEnMs;
+    private Rect _sesionAlAbrirLaBarra;
+
+    /// <summary>Centra la barra arriba de la sesión y vigila el puntero sólo mientras la sesión está a la vista.</summary>
+    private void PrepararBarraFlotante()
+    {
+        _barraFlotante.CustomPopupPlacementCallback = (barra, sesion, _) =>
+            [new CustomPopupPlacement(new Point((sesion.Width - barra.Width) / 2, 0), PopupPrimaryAxis.Horizontal)];
+
+        _vigiaDelPuntero.Tick += (_, _) => VigilarElPuntero();
+
+        _marcoSesion.IsVisibleChanged += (_, _) =>
+        {
+            if (_marcoSesion.IsVisible)
+            {
+                _vigiaDelPuntero.Start();
+            }
+            else
+            {
+                DejarDeVigilarElPuntero();
+            }
+        };
+    }
+
+    /// <summary>Cierra la barra y deja de vigilar el puntero.</summary>
+    private void DejarDeVigilarElPuntero()
+    {
+        _vigiaDelPuntero.Stop();
+        _barraFlotante.IsOpen = false;
+    }
+
+    /// <summary>Muestra la barra mientras el puntero está en la franja de arriba de la sesión o sobre la barra, y la esconde un rato después. Windows no le avisa a WPF del puntero sobre la ventana de RDP ni sobre la del terminal.</summary>
+    private void VigilarElPuntero()
+    {
+        var sobreLaBarra = _barraFlotante.IsOpen && _barraSesion.IsMouseOver;
+
+        if (_barraSesion.Visibility != Visibility.Visible
+            || PresentationSource.FromVisual(_marcoSesion) is null
+            || (Window.GetWindow(this) is not { IsActive: true } && !sobreLaBarra))
+        {
+            _barraFlotante.IsOpen = false;
+            return;
+        }
+
+        var sesion = new Rect(
+            _marcoSesion.PointToScreen(default),
+            _marcoSesion.PointToScreen(new Point(_marcoSesion.ActualWidth, _marcoSesion.ActualHeight)));
+
+        if (_barraFlotante.IsOpen && sesion != _sesionAlAbrirLaBarra)
+        {
+            _barraFlotante.IsOpen = false;
+        }
+
+        var puntero = System.Windows.Forms.Control.MousePosition;
+        var enLaSesion = _marcoSesion.PointFromScreen(new Point(puntero.X, puntero.Y));
+        var enLaFranja = enLaSesion.X >= 0 && enLaSesion.X <= _marcoSesion.ActualWidth
+                         && enLaSesion.Y >= 0 && enLaSesion.Y <= FranjaQueMuestraLaBarra;
+
+        if (enLaFranja || sobreLaBarra)
+        {
+            _punteroCercaEnMs = Environment.TickCount64;
+            _sesionAlAbrirLaBarra = sesion;
+            _barraFlotante.IsOpen = true;
+        }
+        else if (Environment.TickCount64 - _punteroCercaEnMs >= PermanenciaDeLaBarraMs)
+        {
+            _barraFlotante.IsOpen = false;
+        }
+    }
     /// <summary>Llena la barra y la muestra. Sólo para sesiones SSH.</summary>
     private void ArmarBarraDeAcciones()
     {
@@ -63,11 +141,14 @@ public partial class SessionView
                 ? IconosDeLaInterfaz.TerminalExterna
                 : IconosDeLaInterfaz.ArchivosExterno;
 
-            Agregar(icono, $"Abrir este servidor en {nombre}", () => AbrirEn(cual));
+            Agregar(icono, $"Abrir este servidor en {nombre}", () => _ = AbrirEnAsync(cual));
         }
     }
 
-    private void AbrirEn(Infrastructure.HerramientaExterna herramienta)
+    /// <summary>Lanza la herramienta con el host, el puerto, el usuario y la clave de esta sesión, nunca con la contraseña, y avisa hasta que muestra su ventana.</summary>
+    /// <param name="herramienta">La herramienta.</param>
+    /// <returns>Termina cuando la herramienta mostró su ventana o no se pudo lanzar.</returns>
+    private async Task AbrirEnAsync(Infrastructure.HerramientaExterna herramienta)
     {
         if (_peticionSsh is not { } peticion
             || _root.Herramientas.Ruta(herramienta) is not { } ejecutable)
@@ -78,7 +159,10 @@ public partial class SessionView
         var destino = new Infrastructure.DestinoRemoto(
             peticion.Host, peticion.Port, peticion.UserName, peticion.PrivateKeyPath);
 
-        var error = Services.LanzadorExterno.Abrir(herramienta, ejecutable, destino);
+        Informar(Services.LanzadorExterno.Abriendo(herramienta));
+
+        var error = await Services.LanzadorExterno.AbrirAsync(herramienta, ejecutable, destino)
+            .ConfigureAwait(true);
 
         Informar(error ?? $"{Services.LanzadorExterno.Nombre(herramienta)} abierto");
     }

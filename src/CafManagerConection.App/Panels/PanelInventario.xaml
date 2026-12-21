@@ -16,14 +16,13 @@
                            Style="{StaticResource Tenue}"
                            HorizontalAlignment="Right"
                            VerticalAlignment="Center"
-                           Margin="0,0,96,0"
+                           Margin="0,0,36,0"
                            TextTrimming="CharacterEllipsis" />
 
                 <Button x:Name="_actualizar"
-                        Content="Actualizar"
-                            temas:BotonConIcono.Clave="{x:Static temas:IconosDeLaInterfaz.Refrescar}" Style="{StaticResource BotonSecundario}"
-                        HorizontalAlignment="Right" Height="26" Padding="10,0"
-                        FontWeight="Normal"
+                        temas:BotonConIcono.Clave="{x:Static temas:IconosDeLaInterfaz.Refrescar}" Style="{StaticResource BotonSecundario}"
+                        ToolTip="Actualizar"
+                        HorizontalAlignment="Right" Width="26" Height="26" Padding="0"
                         Click="AlActualizar" />
             </Grid>
         </Border>

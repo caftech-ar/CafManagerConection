@@ -85,6 +85,9 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
     /// <summary>El contenedor de WinForms que aloja el control de RDP; es lo que se mueve entre la pestaña y la ventana propia.</summary>
     private System.Windows.Forms.Control? _contenedorRdp;
 
+    /// <summary>Tapa el control de RDP con el fondo del tema hasta que conecta.</summary>
+    private System.Windows.Forms.Control? _cortinaRdp;
+
     private VentanaDeSesion? _ventanaPropia;
     private RecorteDeLaVentana? _recorte;
 
@@ -104,6 +107,7 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         _registro = registro;
 
         InitializeComponent();
+        PrepararBarraFlotante();
 
         _demoraBusqueda.Tick += (_, _) =>
         {
@@ -330,6 +334,7 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
 
         Aislar(() => _contenedorRdp?.Dispose());
         _contenedorRdp = null;
+        _cortinaRdp = null;
 
         Aislar(CerrarBitacora);
         Aislar(DetenerLaFranja);
@@ -352,6 +357,7 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         _marcoBarra.Visibility = Visibility.Collapsed;
 
         _barraSesion.Visibility = Visibility.Collapsed;
+        _barraFlotante.IsOpen = false;
         _marcoSesion.Visibility = Visibility.Collapsed;
         _host.Child = null;
 
@@ -857,7 +863,24 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         };
 
         contenedor.Controls.Add(control);
+        contenedor.SizeChanged += (_, _) => RedondearEsquinas(contenedor);
         _contenedorRdp = contenedor;
+
+        var fondo = ColorDelTema("Fondo", System.Drawing.SystemColors.Window);
+
+        _cortinaRdp = new System.Windows.Forms.Label
+        {
+            Dock = System.Windows.Forms.DockStyle.Fill,
+            TextAlign = System.Drawing.ContentAlignment.MiddleCenter,
+            Font = new System.Drawing.Font("Segoe UI", 10f),
+            Text = $"Conectando con {Nombre}…",
+            UseMnemonic = false,
+            BackColor = fondo,
+            ForeColor = ColorDelTema("TextoTenue", fondo),
+        };
+
+        contenedor.Controls.Add(_cortinaRdp);
+        _cortinaRdp.BringToFront();
 
         ArmarBarraDeRdp();
 
@@ -893,6 +916,77 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         }
     }
 
+    /// <summary>Recorta la ventana de RDP con las esquinas del marco de la sesión; el canto de la curva queda sin suavizar.</summary>
+    /// <param name="contenedor">El contenedor del control de RDP.</param>
+    private void RedondearEsquinas(System.Windows.Forms.Control contenedor)
+    {
+        var radios = _marcoSesion.CornerRadius;
+        var escala = contenedor.DeviceDpi / 96.0;
+        int Diametro(double radio) => (int)Math.Round(2 * radio * escala);
+
+        var (ancho, alto) = (contenedor.Width, contenedor.Height);
+        var (si, sd, id, ii) = (
+            Diametro(radios.TopLeft), Diametro(radios.TopRight),
+            Diametro(radios.BottomRight), Diametro(radios.BottomLeft));
+
+        if (ancho <= Math.Max(si + sd, ii + id) || alto <= Math.Max(si + ii, sd + id))
+        {
+            return;
+        }
+
+        using var contorno = new System.Drawing.Drawing2D.GraphicsPath();
+        SumarEsquina(contorno, 0, 0, si, 180);
+        SumarEsquina(contorno, ancho - sd, 0, sd, 270);
+        SumarEsquina(contorno, ancho - id, alto - id, id, 0);
+        SumarEsquina(contorno, 0, alto - ii, ii, 90);
+        contorno.CloseFigure();
+
+        contenedor.Region = new System.Drawing.Region(contorno);
+    }
+
+    /// <summary>Suma al contorno una esquina: el arco si tiene radio, o el vértice si es recta.</summary>
+    /// <param name="contorno">El contorno que se va armando en sentido horario.</param>
+    /// <param name="x">Izquierda del cuadrado que contiene el arco, o el vértice.</param>
+    /// <param name="y">Arriba del cuadrado que contiene el arco, o el vértice.</param>
+    /// <param name="diametro">El diámetro del arco en píxeles; 0 para una esquina recta.</param>
+    /// <param name="desde">El ángulo donde empieza el arco, en grados.</param>
+    private static void SumarEsquina(
+        System.Drawing.Drawing2D.GraphicsPath contorno, int x, int y, int diametro, float desde)
+    {
+        if (diametro > 0)
+        {
+            contorno.AddArc(x, y, diametro, diametro, desde, 90);
+        }
+        else
+        {
+            contorno.AddLine(x, y, x, y);
+        }
+    }
+
+    /// <summary>Un color del tema para lo que se pinta con WinForms, que no tiene transparencia: se mezcla sobre el fondo dado.</summary>
+    /// <param name="clave">La clave del pincel en la paleta.</param>
+    /// <param name="fondo">Sobre qué se mezcla; también es lo que se devuelve si la clave no está.</param>
+    /// <returns>El color opaco que se ve sobre ese fondo.</returns>
+    private System.Drawing.Color ColorDelTema(string clave, System.Drawing.Color fondo)
+    {
+        if (TryFindResource(clave) is not System.Windows.Media.SolidColorBrush { Color: var c })
+        {
+            return fondo;
+        }
+
+        var opacidad = c.A / 255.0;
+        int Mezclar(byte frente, byte atras) => (int)Math.Round(frente * opacidad + atras * (1 - opacidad));
+
+        return System.Drawing.Color.FromArgb(Mezclar(c.R, fondo.R), Mezclar(c.G, fondo.G), Mezclar(c.B, fondo.B));
+    }
+
+    /// <summary>Destapa el control de RDP una vez conectado.</summary>
+    private void QuitarCortinaDeRdp()
+    {
+        _cortinaRdp?.Dispose();
+        _cortinaRdp = null;
+    }
+
     /// <summary>Pide la conexión RDP una vez que el host tiene ventana de verdad.</summary>
     private void ConectarRdpCuandoHayVentana() =>
         Dispatcher.BeginInvoke(
@@ -912,6 +1006,8 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         switch (cambio.State)
         {
             case SessionState.Connected:
+                QuitarCortinaDeRdp();
+
                 if (enLaPestana)
                 {
                     _aviso.Visibility = Visibility.Collapsed;
@@ -974,10 +1070,13 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
 
     private IconoVectorial? _iconoPantallaCompleta;
 
+    /// <summary>Llena la barra de una sesión RDP la primera vez y la muestra.</summary>
     private void ArmarBarraDeRdp()
     {
         if (_accionesSesion.Children.Count == 0)
         {
+            AclararLaBarraDeRdp();
+
             _iconoPantallaCompleta = AgregarAccionDeRdp(
                 IconosDeLaInterfaz.PantallaCompleta,
                 "Pantalla completa dentro de la aplicación",
@@ -992,6 +1091,13 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         }
 
         _barraSesion.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Pasa la barra a los colores sólidos del tema, porque en RDP flota sobre el escritorio remoto y no sobre el terminal negro.</summary>
+    private void AclararLaBarraDeRdp()
+    {
+        _barraSesion.SetResourceReference(Border.BackgroundProperty, "Lateral");
+        _barraSesion.SetResourceReference(Border.BorderBrushProperty, "Borde");
     }
 
     /// <summary>Un botón por herramienta externa instalada que atienda RDP.</summary>
@@ -1009,12 +1115,14 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
             AgregarAccionDeRdp(
                 IconosDeLaInterfaz.TerminalExterna,
                 $"Abrir este servidor en {nombre}",
-                () => AbrirRdpEn(cual));
+                () => _ = AbrirRdpEnAsync(cual));
         }
     }
 
-    /// <summary>Lanza la herramienta con el host y el puerto de esta sesión, nunca con la contraseña.</summary>
-    private void AbrirRdpEn(Infrastructure.HerramientaExterna herramienta)
+    /// <summary>Lanza la herramienta con el host y el puerto de esta sesión, nunca con la contraseña, y avisa hasta que muestra su ventana.</summary>
+    /// <param name="herramienta">La herramienta.</param>
+    /// <returns>Termina cuando la herramienta mostró su ventana o no se pudo lanzar.</returns>
+    private async Task AbrirRdpEnAsync(Infrastructure.HerramientaExterna herramienta)
     {
         if (_peticionRdp is not { } peticion
             || _root.Herramientas.Ruta(herramienta) is not { } ejecutable)
@@ -1024,11 +1132,19 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
 
         var destino = new Infrastructure.DestinoRemoto(peticion.Host, peticion.Port);
 
-        var error = Services.LanzadorExterno.Abrir(herramienta, ejecutable, destino);
+        Informar(Services.LanzadorExterno.Abriendo(herramienta));
+
+        var error = await Services.LanzadorExterno.AbrirAsync(herramienta, ejecutable, destino)
+            .ConfigureAwait(true);
 
         Informar(error ?? $"{Services.LanzadorExterno.Nombre(herramienta)} abierto");
     }
 
+    /// <summary>Suma a la barra de RDP un botón de icono con los colores del tema.</summary>
+    /// <param name="icono">La clave del icono en <see cref="IconosDeLaInterfaz"/>.</param>
+    /// <param name="ayuda">El texto de ayuda del botón.</param>
+    /// <param name="accion">Lo que hace al tocarlo.</param>
+    /// <returns>El icono, para cambiarlo después.</returns>
     private IconoVectorial AgregarAccionDeRdp(
         string icono, string ayuda, Action accion)
     {
@@ -1036,14 +1152,15 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         {
             Clave = icono,
             Tamano = 15,
-            Pincel = new System.Windows.Media.SolidColorBrush(
-                System.Windows.Media.Color.FromRgb(0xD4, 0xD4, 0xD8)),
         };
+
+        dibujo.SetResourceReference(IconoVectorial.PincelProperty, "TextoTenue");
 
         var boton = new Button
         {
-            Style = (Style)FindResource("AccionDeSesion"),
+            Style = (Style)FindResource("BotonTenue"),
             Width = 30,
+            Height = 24,
             Padding = new Thickness(0),
             ToolTip = ayuda,
             Content = dibujo,
@@ -1421,6 +1538,7 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         _dispuesto = true;
         _demoraBusqueda.Stop();
         _demoraDeResolucion.Stop();
+        Aislar(DejarDeVigilarElPuntero);
 
         // Cerrar la pestaña es el final normal de una sesión: sin esto la bitácora perdía su cola
         // —vuelca cada 5 s— y el reloj de la franja seguía muestreando sobre el canal ya dispuesto.

@@ -1,5 +1,33 @@
 # Historial de versiones
 
+## 0.3.0
+
+### Novedades
+
+- **Nueva base visual**: colores y controles de WPF-UI, con fondos sólidos y el azul de siempre como
+  acento, en tema claro y oscuro.
+- **Árbol más compacto**, con filas de 22 px, líneas guía que muestran a qué grupo pertenece cada
+  conexión y la rama de la conexión elegida resaltada.
+- **Barra de la sesión flotante**: en RDP y en el terminal aparece arriba al centro al pasar el mouse
+  por el borde superior, y se va a los 2 segundos de alejarlo. La sesión ya no pierde esa franja.
+- **Un solo marco**: la sesión llena la tarjeta y sigue sus esquinas redondeadas.
+- **Salida de compose compacta**: en `docker compose pull` y `up -d` cada servicio, contenedor y capa
+  ocupa una línea que se actualiza en su lugar, con el avance de la descarga, el estado en color y las
+  capas que ya estaban sumadas en un contador. «Copiar todo» copia la salida completa, sin compactar.
+- **Arrastre accidental descartado**: en el árbol, soltar antes de medio segundo de haber apretado no
+  mueve nada y lo avisa en la barra de estado.
+- **Aviso mientras conecta un RDP**: la sesión muestra «Conectando con …» hasta que aparece el
+  escritorio.
+- **Aviso mientras abre una herramienta externa**: al abrir en Escritorio remoto, PuTTY, WinSCP o
+  FileZilla, la barra de estado avisa que tarda unos segundos, y confirma cuando aparece su ventana.
+- **Actualizar es sólo un icono**, con su ayuda emergente, en el inventario y en la ficha del
+  contenedor.
+
+### Corregido
+
+- El texto del botón «Levantar» se veía oscuro sobre el azul.
+- Mientras conectaba un RDP se veían líneas negras sobre la sesión.
+
 ## 0.2.3
 
 ### Novedades

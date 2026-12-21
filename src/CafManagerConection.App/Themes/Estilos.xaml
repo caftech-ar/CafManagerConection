@@ -547,7 +547,8 @@
                         <Border x:Name="fila"
                                 CornerRadius="{StaticResource Radio}"
                                 Background="Transparent"
-                                Padding="0,3"
+                                Padding="0,1"
+                                MinHeight="22"
                                 SnapsToDevicePixels="True">
                             <Grid Margin="{Binding Sangria,
                                           RelativeSource={RelativeSource TemplatedParent},
@@ -596,7 +597,15 @@
                             </Grid>
                         </Border>
 
-                        <ItemsPresenter x:Name="PART_Hijos" Margin="14,0,0,0" />
+                        <Grid>
+                            <Rectangle x:Name="guia"
+                                       Width="1"
+                                       Margin="7.5,0,0,0"
+                                       HorizontalAlignment="Left"
+                                       Fill="{DynamicResource Borde}"
+                                       SnapsToDevicePixels="True" />
+                            <ItemsPresenter x:Name="PART_Hijos" Margin="14,0,0,0" />
+                        </Grid>
                     </StackPanel>
 
                     <ControlTemplate.Triggers>
@@ -604,6 +613,10 @@
                             <Setter TargetName="PART_Hijos" Property="Visibility"
                                     Value="Collapsed" />
                         </Trigger>
+                        <DataTrigger Binding="{Binding ContieneLaSeleccion}" Value="True">
+                            <Setter TargetName="guia" Property="Fill"
+                                    Value="{DynamicResource BordeFuerte}" />
+                        </DataTrigger>
                         <Trigger Property="HasItems" Value="False">
                             <Setter TargetName="PART_Expansor" Property="Visibility"
                                     Value="Hidden" />

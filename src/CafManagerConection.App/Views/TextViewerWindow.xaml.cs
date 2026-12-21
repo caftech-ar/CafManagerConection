@@ -11,16 +11,20 @@ using CafManagerConection.Platform;
 
 namespace CafManagerConection.App.Views;
 
-/// <summary>Visor de sólo lectura para texto de un servidor: la configuración efectiva de nginx o la salida de un comando, que puede ir llegando mientras corre. Un registro no se muestra acá: se sigue en vivo en <see cref="VisorDeRegistroWindow"/>.</summary>
+/// <summary>Visor de sólo lectura para texto de un servidor: la configuración efectiva de nginx, un archivo compose o la salida de docker compose, que se va compactando mientras corre. Un registro no se muestra acá: se sigue en vivo en <see cref="VisorDeRegistroWindow"/>.</summary>
 [SupportedOSPlatform("windows")]
 public partial class TextViewerWindow : Window
 {
     private const int FrecuenciaDeVolcadoMs = 200;
 
     /// <summary>Texto original, tal como lo entregó el servidor. Es lo que se copia.</summary>
-    private readonly string _original;
+    private string _original;
+
+    /// <summary>El texto del documento coloreado, que es donde se busca.</summary>
+    private string _mostrado = string.Empty;
 
     private readonly StringBuilder _pendiente = new();
+    private SalidaCompactaDeCompose? _compactada;
 
     private DispatcherTimer? _volcado;
     private Action? _alCancelar;
@@ -64,6 +68,7 @@ public partial class TextViewerWindow : Window
     /// <param name="resaltador">Parte el texto en tramos.</param>
     private void MostrarComoCodigo(Func<string?, IReadOnlyList<TramoResaltado>> resaltador)
     {
+        _mostrado = _original;
         var parrafo = new Paragraph { Margin = new Thickness(0) };
         var tramos = resaltador(_original);
 
@@ -100,6 +105,52 @@ public partial class TextViewerWindow : Window
         };
     }
 
+    /// <summary>Muestra la salida de compose compactada y coloreada, y la deja al final.</summary>
+    /// <param name="salida">La salida compactada hasta ahora.</param>
+    private void MostrarCompactada(SalidaCompactaDeCompose salida)
+    {
+        var parrafo = new Paragraph { Margin = new Thickness(0) };
+        var mostrado = new StringBuilder();
+
+        foreach (var linea in salida.Lineas())
+        {
+            var run = new Run(linea.Texto + "\n");
+
+            if (ClaveDelTono(linea.Tono) is { } clave)
+            {
+                run.SetResourceReference(TextElement.ForegroundProperty, clave);
+            }
+
+            parrafo.Inlines.Add(run);
+            mostrado.Append(linea.Texto).Append('\n');
+        }
+
+        _mostrado = mostrado.ToString();
+        _codigo.Document = new FlowDocument(parrafo)
+        {
+            PageWidth = 4000,
+            FontFamily = _codigo.FontFamily,
+            FontSize = 13,
+        };
+
+        _salida.Visibility = Visibility.Collapsed;
+        _codigo.Visibility = Visibility.Visible;
+        _codigo.ScrollToEnd();
+    }
+
+    /// <summary>El recurso de color de cada tono de la salida de compose.</summary>
+    /// <param name="tono">El tono.</param>
+    /// <returns>La clave del pincel, o null para el color del texto.</returns>
+    private static string? ClaveDelTono(TonoDeCompose tono) => tono switch
+    {
+        TonoDeCompose.EnCurso => "Primario",
+        TonoDeCompose.Listo => "EstadoConectado",
+        TonoDeCompose.Tenue => "TextoTenue",
+        TonoDeCompose.Advertencia => "EstadoConectando",
+        TonoDeCompose.Error => "Destructivo",
+        _ => null,
+    };
+
     private Brush? PincelDe(TipoDeTramo tipo) => tipo switch
     {
         TipoDeTramo.Comentario => (Brush)FindResource("TextoTenue"),
@@ -131,7 +182,7 @@ public partial class TextViewerWindow : Window
             return;
         }
 
-        var i = _original.IndexOf(texto, StringComparison.OrdinalIgnoreCase);
+        var i = _mostrado.IndexOf(texto, StringComparison.OrdinalIgnoreCase);
 
         if (i < 0)
         {
@@ -240,7 +291,7 @@ public partial class TextViewerWindow : Window
     public static void MostrarArchivo(Window owner, string titulo, string contenido) =>
         new TextViewerWindow(titulo, contenido, ResaltadorDeYaml.Analizar) { Owner = owner }.ShowDialog();
 
-    /// <summary>Abre el visor sin bloquear, para ir mostrando la salida de un comando mientras corre.</summary>
+    /// <summary>Abre el visor sin bloquear, para ir mostrando compactada la salida de docker compose mientras corre.</summary>
     /// <param name="owner">La ventana dueña.</param>
     /// <param name="titulo">El título mientras corre.</param>
     /// <param name="alCancelar">Corta el comando: se llama al tocar Cancelar o al cerrar la ventana, después de confirmarlo.</param>
@@ -253,9 +304,11 @@ public partial class TextViewerWindow : Window
             _alCancelar = alCancelar,
             _enVivo = true,
             _enCurso = true,
+            _compactada = new SalidaCompactaDeCompose(),
         };
 
-        ventana._nota.Text = "En curso: la salida aparece a medida que llega.";
+        ventana.MostrarCompactada(ventana._compactada);
+        ventana._nota.Text = "En curso: cada servicio y cada capa se actualiza en su línea.";
         ventana._cancelar.Visibility = Visibility.Visible;
         ventana._volcado = new DispatcherTimer(
             TimeSpan.FromMilliseconds(FrecuenciaDeVolcadoMs),
@@ -282,7 +335,7 @@ public partial class TextViewerWindow : Window
 
     /// <summary>Deja el visor en vivo como texto fijo, con el título y el texto finales.</summary>
     /// <param name="titulo">El título con cómo terminó.</param>
-    /// <param name="texto">La salida entera con el error o el motivo del corte; reemplaza lo que se fue mostrando.</param>
+    /// <param name="texto">La salida entera con el error o el motivo del corte; reemplaza lo que se fue mostrando y es lo que se copia.</param>
     public void Terminar(string titulo, string texto)
     {
         _enCurso = false;
@@ -293,21 +346,28 @@ public partial class TextViewerWindow : Window
             _pendiente.Clear();
         }
 
-        _salida.Text = texto;
+        _original = texto ?? string.Empty;
+        _compactada = new SalidaCompactaDeCompose();
+
+        foreach (var linea in _original.ReplaceLineEndings("\n").Split('\n'))
+        {
+            _compactada.Agregar(linea);
+        }
+
+        MostrarCompactada(_compactada);
         Title = titulo;
-        _nota.Text = "Terminó: el texto ya no cambia.";
+        _nota.Text = "Terminó. «Copiar todo» copia la salida completa, sin compactar.";
         _cancelar.Visibility = Visibility.Collapsed;
-        _salida.ScrollToEnd();
     }
 
-    /// <summary>Pasa a la caja lo que llegó desde el último volcado.</summary>
+    /// <summary>Suma a la vista compactada lo que llegó desde el último volcado.</summary>
     private void Volcar()
     {
         string texto;
 
         lock (_pendiente)
         {
-            if (_pendiente.Length == 0)
+            if (_pendiente.Length == 0 || _compactada is null)
             {
                 return;
             }
@@ -316,8 +376,14 @@ public partial class TextViewerWindow : Window
             _pendiente.Clear();
         }
 
-        _salida.AppendText(texto);
-        _salida.ScrollToEnd();
+        _original += texto;
+
+        foreach (var linea in texto[..^1].Split('\n'))
+        {
+            _compactada.Agregar(linea);
+        }
+
+        MostrarCompactada(_compactada);
     }
 
     /// <summary>Pregunta antes de cortar un comando que sigue corriendo.</summary>

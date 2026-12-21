@@ -17,22 +17,30 @@
 
         <Grid Grid.Column="0">
             <!-- El margen va acá y no en el panel de WinForms: con 48 px de padding el texto seguía pegado al canto -->
-            <Border x:Name="_marcoSesion" Visibility="Collapsed">
+            <!-- 0,0,7,7: las esquinas de abajo siguen la curva interior de la tarjeta de sesiones, RadioGrande (8) menos su borde de 1 px -->
+            <Border x:Name="_marcoSesion" CornerRadius="0,0,7,7" Visibility="Collapsed">
                 <DockPanel>
-                    <Border x:Name="_barraSesion" DockPanel.Dock="Top"
-                            Margin="6,5,6,0"
-                            Padding="3,2"
-                            CornerRadius="7"
-                            Background="{DynamicResource SuperficieConsola}"
-                            BorderBrush="{DynamicResource BordeConsola}" BorderThickness="1"
-                            Visibility="Collapsed">
-                        <Border.Effect>
-                            <DropShadowEffect BlurRadius="12" ShadowDepth="3"
-                                              Opacity="0.55" Color="Black" />
-                        </Border.Effect>
+                    <Popup x:Name="_barraFlotante" DockPanel.Dock="Top"
+                           PlacementTarget="{Binding ElementName=_marcoSesion}"
+                           Placement="Custom"
+                           AllowsTransparency="True"
+                           PopupAnimation="Fade"
+                           StaysOpen="True">
+                        <Border x:Name="_barraSesion"
+                                Margin="12,6,12,16"
+                                Padding="3,2"
+                                CornerRadius="7"
+                                Background="{DynamicResource SuperficieConsola}"
+                                BorderBrush="{DynamicResource BordeConsola}" BorderThickness="1"
+                                Visibility="Collapsed">
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius="12" ShadowDepth="3"
+                                                  Opacity="0.55" Color="Black" />
+                            </Border.Effect>
 
-                        <StackPanel x:Name="_accionesSesion" Orientation="Horizontal" />
-                    </Border>
+                            <StackPanel x:Name="_accionesSesion" Orientation="Horizontal" />
+                        </Border>
+                    </Popup>
 
                     <Border x:Name="_barraBusqueda" DockPanel.Dock="Top"
                             Margin="6,5,6,0"

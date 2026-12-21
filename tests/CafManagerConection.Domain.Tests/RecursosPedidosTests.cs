@@ -44,6 +44,12 @@ public sealed class RecursosPedidosTests
 
         foreach (var archivo in Repositorio.ArchivosDe("CafManagerConection.App", "*.xaml"))
         {
+            // Lo que las paletas piden a WPF-UI lo comprueba tests/CafManagerConection.App.Tests/Themes/PaletasTests.cs
+            if (Path.GetFileName(archivo).StartsWith("Paleta.", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             var contenido = File.ReadAllText(archivo);
 
             foreach (var m in PedidasEnXaml.Matches(contenido).Cast<Match>())

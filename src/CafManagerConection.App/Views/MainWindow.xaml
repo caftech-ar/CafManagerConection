@@ -342,7 +342,9 @@
                        Style="{StaticResource Tenue}"
                        Margin="4,8,0,0" Text="Cargando…" />
 
+            <!-- 14 = 4 + los 10 px de la barra de Estilos.xaml, que WPF-UI dibuja encima de las filas -->
             <TreeView x:Name="_arbol"
+                      Padding="4,4,14,4"
                       ItemsSource="{Binding}"
                       MouseDoubleClick="AlDobleClicEnArbol"
                       SelectedItemChanged="AlCambiarSeleccion"

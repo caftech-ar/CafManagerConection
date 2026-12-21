@@ -63,6 +63,40 @@ public sealed class PincelesDeLaPaletaTests
         }
     }
 
+    [Fact]
+    public void Las_dos_paletas_apuntan_a_las_mismas_claves_de_WPF_UI()
+    {
+        var raiz = RaizDelRepositorio();
+
+        var alias = Temas
+            .Select(tema => Regex.Matches(
+                    File.ReadAllText(Path.Combine(raiz, tema)),
+                    "<SolidColorBrush\\s+x:Key=\"([^\"]+)\"\\s+Color=\"\\{DynamicResource\\s+([^}\\s]+)\\s*\\}\"")
+                .Select(m => $"{m.Groups[1].Value} → {m.Groups[2].Value}")
+                .Order(StringComparer.Ordinal)
+                .ToList())
+            .ToList();
+
+        Assert.NotEmpty(alias[0]);
+        Assert.Equal(alias[0], alias[1]);
+    }
+
+    [Fact]
+    public void App_xaml_carga_WPF_UI_antes_que_la_paleta_y_los_estilos()
+    {
+        var app = File.ReadAllText(
+            Path.Combine(RaizDelRepositorio(), "src/CafManagerConection.App/App.xaml"));
+
+        var tema = app.IndexOf("<ui:ThemesDictionary", StringComparison.Ordinal);
+        var controles = app.IndexOf("<ui:ControlsDictionary", StringComparison.Ordinal);
+        var paleta = app.IndexOf("Themes/Paleta.Claro.xaml", StringComparison.Ordinal);
+        var estilos = app.IndexOf("Themes/Estilos.xaml", StringComparison.Ordinal);
+
+        Assert.True(tema >= 0 && controles >= 0, "App.xaml no carga WPF-UI.");
+        Assert.True(tema < paleta && controles < paleta, "WPF-UI tiene que cargarse antes que la paleta.");
+        Assert.True(paleta < estilos, "La paleta tiene que cargarse antes que Estilos.xaml.");
+    }
+
     private static HashSet<string> ClavesDe(string archivo)
     {
         Assert.True(File.Exists(archivo), $"No está el archivo de tema {archivo}.");

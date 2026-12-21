@@ -113,7 +113,10 @@ public sealed class IconoVectorial : FrameworkElement
             LineJoin = PenLineJoin.Round,
         };
 
-        lapiz.Freeze();
+        if (lapiz.CanFreeze)
+        {
+            lapiz.Freeze();
+        }
 
         dibujo.DrawGeometry(null, lapiz, Encajada(geometria, icono.Lienzo, 1.0));
     }

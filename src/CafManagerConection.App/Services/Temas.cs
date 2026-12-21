@@ -2,23 +2,30 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using CafManagerConection.Domain.Settings;
 using Microsoft.Win32;
+using Wpf.Ui.Appearance;
+using Wpf.Ui.Markup;
 
 namespace CafManagerConection.App.Services;
 
-/// <summary>Cambia la paleta de la aplicación en caliente.</summary>
+/// <summary>Cambia el tema de la aplicación en caliente.</summary>
 [SupportedOSPlatform("windows")]
 public static class Temas
 {
     private const string PaletaClara = "Themes/Paleta.Claro.xaml";
     private const string PaletaOscura = "Themes/Paleta.Oscuro.xaml";
 
+    /// <summary>Última preferencia aplicada.</summary>
     public static AppTheme Actual { get; private set; } = AppTheme.Light;
 
+    /// <summary>Indica si la preferencia aplicada se ve oscura.</summary>
     public static bool EsOscuro => Resolver(Actual);
 
     /// <summary>Resuelve una preferencia a claro u oscuro concreto.</summary>
+    /// <param name="tema">Preferencia a resolver.</param>
+    /// <returns>Verdadero si se ve oscura.</returns>
     public static bool Resolver(AppTheme tema) => tema switch
     {
         AppTheme.Dark => true,
@@ -26,43 +33,61 @@ public static class Temas
         _ => WindowsPrefiereOscuro(),
     };
 
+    /// <summary>Aplica el tema a WPF-UI, a la paleta, al acento y a la barra de título de las ventanas abiertas, siempre con fondo sólido.</summary>
+    /// <param name="tema">Preferencia elegida; <see cref="AppTheme.System"/> acompaña a Windows.</param>
     public static void Aplicar(AppTheme tema)
     {
         Actual = tema;
 
-        var origen = new Uri(Resolver(tema) ? PaletaOscura : PaletaClara, UriKind.Relative);
-        var nueva = new ResourceDictionary { Source = origen };
+        var temaDeWpfUi = Resolver(tema) ? ApplicationTheme.Dark : ApplicationTheme.Light;
 
-        var diccionarios = Application.Current.Resources.MergedDictionaries;
+        ReemplazarPaleta(new ThemesDictionary { Theme = temaDeWpfUi }, d => d is ThemesDictionary);
 
-        // La paleta está en el índice 0 por convención de App.xaml; se reemplaza en su lugar.
-        if (diccionarios.Count > 0)
+        var paleta = new ResourceDictionary
         {
-            diccionarios[0] = nueva;
-        }
-        else
+            Source = new Uri(temaDeWpfUi == ApplicationTheme.Dark ? PaletaOscura : PaletaClara, UriKind.Relative),
+        };
+
+        ReemplazarPaleta(
+            paleta,
+            d => d.Source?.OriginalString is { } origen
+                && (origen.EndsWith(PaletaClara, StringComparison.Ordinal)
+                    || origen.EndsWith(PaletaOscura, StringComparison.Ordinal)));
+
+        if (paleta["Primario"] is SolidColorBrush primario)
         {
-            diccionarios.Add(nueva);
+            ApplicationAccentColorManager.Apply(primario.Color, temaDeWpfUi);
         }
 
         AplicarColoresDeIconos(_coloresIconos);
 
         foreach (var ventana in Application.Current.Windows.OfType<Window>())
         {
-            // El tinte de Mica sigue al modo oscuro de la ventana, asi que al cambiar de tema hay
-            // que volver a pedir el backdrop y no solo la barra de titulo.
-            if (ReferenceEquals(ventana.Background, System.Windows.Media.Brushes.Transparent))
-            {
-                AplicarFondoMica(ventana);
-            }
-            else
-            {
-                AplicarBarraDeTitulo(ventana);
-            }
+            AplicarBarraDeTitulo(ventana);
         }
     }
 
+    /// <summary>Pone <paramref name="nueva"/> en el lugar del diccionario que cumple <paramref name="esLaAnterior"/>, o al final si no hay ninguno.</summary>
+    /// <param name="nueva">Diccionario que entra.</param>
+    /// <param name="esLaAnterior">Reconoce al diccionario que sale.</param>
+    private static void ReemplazarPaleta(ResourceDictionary nueva, Func<ResourceDictionary, bool> esLaAnterior)
+    {
+        var diccionarios = Application.Current.Resources.MergedDictionaries;
+
+        for (var i = 0; i < diccionarios.Count; i++)
+        {
+            if (esLaAnterior(diccionarios[i]))
+            {
+                diccionarios[i] = nueva;
+                return;
+            }
+        }
+
+        diccionarios.Add(nueva);
+    }
+
     /// <summary>Barra de título y esquinas de la ventana, por DWM. Los atributos que la versión de Windows no conoce devuelven error y se ignoran.</summary>
+    /// <param name="ventana">Ventana ya cargada; si todavía no tiene manejador, no se hace nada.</param>
     public static void AplicarBarraDeTitulo(Window ventana)
     {
         if (PresentationSource.FromVisual(ventana) is not HwndSource fuente)
@@ -81,52 +106,6 @@ public static class Temas
         DwmSetWindowAttribute(fuente.Handle, PreferenciaDeEsquina, ref redondeadas, sizeof(int));
     }
 
-    /// <summary>Pide el fondo Mica y, sólo si DWM lo concede, abre el área cliente para que se vea. Devuelve si quedó puesto.</summary>
-    /// <remarks>Son cuatro pasos y ninguno alcanza solo. El backdrop sin extender el marco no se dibuja en el área cliente, y extenderlo sin vaciar el <c>BackgroundColor</c> del <c>CompositionTarget</c> deja la lateral negra: WPF pinta ahí su propio fondo opaco antes que DWM. El tinte sigue al modo oscuro de la ventana, así que <see cref="AplicarBarraDeTitulo"/> corre primero.</remarks>
-    public static bool AplicarFondoMica(Window ventana)
-    {
-        if (PresentationSource.FromVisual(ventana) is not HwndSource fuente)
-        {
-            return false;
-        }
-
-        AplicarBarraDeTitulo(ventana);
-
-        var mica = FondoMica;
-
-        if (DwmSetWindowAttribute(fuente.Handle, TipoDeFondo, ref mica, sizeof(int)) != 0)
-        {
-            return false;
-        }
-
-        var todoElMarco = new Margenes { Izquierda = -1, Derecha = -1, Arriba = -1, Abajo = -1 };
-
-        if (DwmExtendFrameIntoClientArea(fuente.Handle, ref todoElMarco) != 0)
-        {
-            return false;
-        }
-
-        if (fuente.CompositionTarget is { } destino)
-        {
-            destino.BackgroundColor = System.Windows.Media.Colors.Transparent;
-        }
-
-        ventana.Background = System.Windows.Media.Brushes.Transparent;
-        return true;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Margenes
-    {
-        public int Izquierda;
-        public int Derecha;
-        public int Arriba;
-        public int Abajo;
-    }
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmExtendFrameIntoClientArea(IntPtr ventana, ref Margenes margenes);
-
     /// <summary>DWMWA_USE_IMMERSIVE_DARK_MODE, desde Windows 10 20H1.</summary>
     private const int ModoOscuro = 20;
 
@@ -139,16 +118,12 @@ public static class Temas
     /// <summary>DWMWCP_ROUND.</summary>
     private const int EsquinasRedondeadas = 2;
 
-    /// <summary>DWMWA_SYSTEMBACKDROP_TYPE, desde Windows 11 22H2.</summary>
-    private const int TipoDeFondo = 38;
-
-    /// <summary>DWMSBT_MAINWINDOW. Sólo se ve donde el área cliente es transparente: una ventana con <c>Background</c> opaco lo tapa entero.</summary>
-    private const int FondoMica = 2;
-
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(
         IntPtr ventana, int atributo, ref int valor, int tamano);
 
+    /// <summary>Asigna los colores elegidos a los íconos de cada protocolo.</summary>
+    /// <param name="colores">Colores por protocolo; uno desconocido cae en el de por omisión.</param>
     public static void AplicarColoresDeIconos(ColoresDeIconos colores)
     {
         _coloresIconos = colores;
@@ -160,6 +135,10 @@ public static class Temas
 
     private static ColoresDeIconos _coloresIconos = ColoresDeIconos.Default;
 
+    /// <summary>Hace que el recurso <paramref name="destino"/> use el pincel del color elegido.</summary>
+    /// <param name="destino">Recurso que cambia.</param>
+    /// <param name="clave">Clave del color elegido.</param>
+    /// <param name="porOmision">Clave a usar si la elegida no existe.</param>
     private static void Reasignar(string destino, string? clave, string porOmision)
     {
         var color = PaletaIconos.Resolver(clave, porOmision);
@@ -179,6 +158,9 @@ public static class Temas
         _ => AppTheme.Light,
     };
 
+    /// <summary>Texto que describe la preferencia.</summary>
+    /// <param name="tema">Preferencia a describir.</param>
+    /// <returns>El texto para la interfaz.</returns>
     public static string Nombre(AppTheme tema) => tema switch
     {
         AppTheme.Light => "Tema claro",
@@ -186,6 +168,9 @@ public static class Temas
         _ => "El tema acompaña a Windows",
     };
 
+    /// <summary>Símbolo del botón de tema para la preferencia.</summary>
+    /// <param name="tema">Preferencia a representar.</param>
+    /// <returns>Un carácter.</returns>
     public static string Glifo(AppTheme tema) => tema switch
     {
         AppTheme.Light => "☀",
@@ -193,6 +178,8 @@ public static class Temas
         _ => "◐",
     };
 
+    /// <summary>Lee si Windows tiene elegido el modo oscuro para las aplicaciones.</summary>
+    /// <returns>Verdadero si lo tiene; falso también si no se puede leer.</returns>
     private static bool WindowsPrefiereOscuro()
     {
         try

@@ -36,7 +36,11 @@ public partial class MainWindow : Window, ISessionHost
     private EstadoDelArbol? _estadoGuardado;
 
     private DispatcherTimer? _esperaBusqueda;
+    /// <summary>Un arrastre más corto que esto, desde que se apretó el botón hasta que se soltó, se toma como accidental.</summary>
+    private const long DuracionMinimaDeArrastreMs = 500;
+
     private Point _origenArrastre;
+    private long _presionadoEnMs;
     private NodoArbol? _arrastrando;
 
     /// <summary>Identificadores de conexión de las conexiones rápidas abiertas en esta ventana.</summary>
@@ -82,10 +86,6 @@ public partial class MainWindow : Window, ISessionHost
             MarcarSesionesVivas();
         });
 
-        // Sin Mica: AplicarFondoMica extiende el marco de DWM a toda el area cliente y deja la
-        // superficie transparente, y eso saca ClearType de todo el texto WPF y engrosa el del
-        // terminal, que es una ventana GDI hija. Volver a pedirlo exige no extender el marco mas
-        // alla de la barra de titulo.
         Loaded += (_, _) => Services.Temas.AplicarBarraDeTitulo(this);
         Loaded += async (_, _) => await AlCargarAsync().ConfigureAwait(true);
         Closing += AlCerrar;
@@ -550,8 +550,21 @@ public partial class MainWindow : Window, ISessionHost
 
     private NodoArbol? Elegido => _arbol.SelectedItem as NodoArbol;
 
+    /// <summary>Marca la carpeta que contiene a lo elegido y muestra el destino de la conexión elegida.</summary>
+    /// <param name="sender">El árbol.</param>
+    /// <param name="e">Lo elegido antes y ahora.</param>
     private void AlCambiarSeleccion(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
+        if (e.OldValue is NodoArbol { Padre: { } anterior })
+        {
+            anterior.ContieneLaSeleccion = false;
+        }
+
+        if (e.NewValue is NodoArbol { Padre: { } actual })
+        {
+            actual.ContieneLaSeleccion = true;
+        }
+
         if (Elegido is { Conexion: { } c })
         {
             _estado.Text = string.IsNullOrEmpty(c.EffectiveUserName)

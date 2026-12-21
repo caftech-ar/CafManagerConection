@@ -376,7 +376,10 @@ public partial class MainWindow
         var destino = new DestinoRemoto(
             conexion.Host, conexion.EffectivePort, conexion.EffectiveUserName, clave);
 
-        var error = LanzadorExterno.Abrir(herramienta, ejecutable, destino);
+        _estado.Text = LanzadorExterno.Abriendo(herramienta);
+
+        var error = await LanzadorExterno.AbrirAsync(herramienta, ejecutable, destino)
+            .ConfigureAwait(true);
 
         _estado.Text = error
                        ?? $"{LanzadorExterno.Nombre(herramienta)} abierto en {conexion.Host}";
@@ -909,8 +912,14 @@ public partial class MainWindow
         }
     }
 
-    private void AlPresionarBotonIzquierdo(object sender, MouseButtonEventArgs e) =>
+    /// <summary>Anota dónde y cuándo se apretó el botón, por si empieza un arrastre.</summary>
+    /// <param name="sender">El árbol.</param>
+    /// <param name="e">La posición del puntero.</param>
+    private void AlPresionarBotonIzquierdo(object sender, MouseButtonEventArgs e)
+    {
         _origenArrastre = e.GetPosition(null);
+        _presionadoEnMs = Environment.TickCount64;
+    }
 
     private void AlMoverSobreArbol(object sender, MouseEventArgs e)
     {
@@ -1057,6 +1066,9 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>Reordena, cuelga o mueve lo arrastrado según dónde se soltó, salvo que el arrastre haya sido accidental o el destino no lo admita.</summary>
+    /// <param name="e">Dónde se soltó.</param>
+    /// <returns>Termina cuando el cambio quedó guardado o se descartó.</returns>
     private async Task SoltarEnArbolAsync(DragEventArgs e)
     {
         var zona = ZonaDe(e);
@@ -1064,6 +1076,12 @@ public partial class MainWindow
 
         if (_arrastrando is not { } origen)
         {
+            return;
+        }
+
+        if (Environment.TickCount64 - _presionadoEnMs < DuracionMinimaDeArrastreMs)
+        {
+            _estado.Text = "Arrastre descartado: fue demasiado corto";
             return;
         }
 

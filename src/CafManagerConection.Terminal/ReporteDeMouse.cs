@@ -2,6 +2,32 @@ using System.Text;
 
 namespace CafManagerConection.Terminal;
 
+/// <summary>Junta los giros de la rueda en muescas enteras: un touchpad manda fracciones de muesca y girar al revés descarta lo que había quedado.</summary>
+internal sealed class AcumuladorDeRueda
+{
+    private const int Muesca = 120;
+
+    private int _acumulado;
+
+    /// <summary>Suma un giro y devuelve las muescas completas que se juntaron.</summary>
+    /// <param name="delta">El giro, en las unidades de Windows: 120 por muesca, positivo hacia arriba.</param>
+    /// <returns>Las muescas completas, positivas hacia arriba y negativas hacia abajo; el resto queda para el próximo giro.</returns>
+    public int Sumar(int delta)
+    {
+        if (Math.Sign(delta) != Math.Sign(_acumulado))
+        {
+            _acumulado = 0;
+        }
+
+        _acumulado += delta;
+
+        var muescas = _acumulado / Muesca;
+        _acumulado -= muescas * Muesca;
+
+        return muescas;
+    }
+}
+
 /// <summary>Qué eventos del mouse pidió la aplicación remota.</summary>
 public enum ModoDeMouse
 {
@@ -56,9 +82,17 @@ public enum EventoDeMouse
 /// <summary>Arma el reporte de mouse de xterm.</summary>
 public static class ReporteDeMouse
 {
-    /// <summary>Bytes a mandar, o <c>null</c> si el modo activo no reporta ese evento.</summary>
+    /// <summary>Arma el reporte de un evento de mouse en la codificación que pidió la aplicación.</summary>
+    /// <param name="modo">Qué eventos pidió reportar la aplicación.</param>
+    /// <param name="codificacion">Cómo pidió que se codifiquen las coordenadas.</param>
+    /// <param name="evento">Pulsación, suelte o movimiento.</param>
+    /// <param name="boton">El botón, o la rueda.</param>
     /// <param name="columna">Columna, desde 0.</param>
     /// <param name="fila">Fila, desde 0.</param>
+    /// <param name="shift">Si Shift estaba apretada.</param>
+    /// <param name="alt">Si Alt estaba apretada.</param>
+    /// <param name="control">Si Ctrl estaba apretada.</param>
+    /// <returns>Los bytes a mandar, o <c>null</c> si el modo activo no reporta ese evento.</returns>
     public static byte[]? Armar(
         ModoDeMouse modo, CodificacionDeMouse codificacion, EventoDeMouse evento, BotonDeMouse boton,
         int columna, int fila, bool shift, bool alt, bool control)

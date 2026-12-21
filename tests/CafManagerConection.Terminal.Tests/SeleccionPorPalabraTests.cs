@@ -133,4 +133,18 @@ public sealed class SeleccionPorPalabraTests
 
         Assert.Equal(7, TerminalControl.UltimaColumnaConTexto(linea));
     }
+
+    /// <summary>El doble clic sobre la segunda mitad de un carácter ancho toma la palabra entera, con sus anchos.</summary>
+    [Fact]
+    public void Doble_clic_en_la_mitad_de_un_ancho_toma_la_palabra_entera()
+    {
+        var buffer = new TerminalBuffer(20, 2);
+        var emu = new VtEmulator(buffer);
+        emu.Write(System.Text.Encoding.UTF8.GetBytes("漢字ab x"));
+        var linea = buffer.PorNumero(buffer.LineasArchivadas)!;
+
+        var (inicio, fin) = TerminalControl.LimitesDePalabra(linea, 1);
+
+        Assert.Equal((0, 5), (inicio, fin));
+    }
 }

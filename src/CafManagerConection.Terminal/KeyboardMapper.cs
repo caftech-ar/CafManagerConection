@@ -6,6 +6,16 @@ namespace CafManagerConection.Terminal;
 /// <summary>Traduce las teclas de Windows a las secuencias que espera un servidor Unix, como xterm.</summary>
 public static class KeyboardMapper
 {
+    /// <summary>Si una tecla con sus modificadoras se manda al servidor: Alt+F4 se queda para cerrar la ventana, Alt con el numérico arma los códigos Alt+0233 de Windows y una modificadora sola no manda nada.</summary>
+    /// <param name="tecla">La tecla apretada.</param>
+    /// <param name="control">Si Ctrl está apretada.</param>
+    /// <param name="alt">Si Alt está apretada.</param>
+    /// <param name="shift">Si Shift está apretada.</param>
+    public static bool DebeIrAlServidor(Keys tecla, bool control, bool alt, bool shift) =>
+        tecla is not (Keys.Menu or Keys.ShiftKey or Keys.ControlKey or Keys.LMenu or Keys.RMenu)
+        && !(alt && !control && !shift && tecla == Keys.F4)
+        && !(alt && tecla is >= Keys.NumPad0 and <= Keys.Divide);
+
     /// <summary>Bytes a enviar, o <c>null</c> si la tecla no genera nada por sí sola.</summary>
     public static byte[]? Map(
         Keys keyCode, bool control, bool alt, bool shift, bool applicationCursor, bool applicationKeypad = false)

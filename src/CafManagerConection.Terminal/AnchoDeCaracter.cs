@@ -53,7 +53,7 @@ public static class AnchoDeCaracter
             return 0;
         }
 
-        return EsAncho(codigo) ? 2 : 1;
+        return codigo >= Anchos[0].Desde && EsAncho(codigo) ? 2 : 1;
     }
 
     private static bool EsAncho(int codigo)

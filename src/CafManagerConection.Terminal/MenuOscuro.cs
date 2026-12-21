@@ -16,27 +16,26 @@ internal sealed class MenuOscuro : ToolStripProfessionalRenderer
 
     private TerminalPalette Paleta { get; }
 
+    /// <summary>Pinta el texto de cada ítem con la letra de la paleta; el de los deshabilitados, apagado.</summary>
+    /// <param name="e">El ítem y dónde pintarlo.</param>
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
     {
         e.TextColor = e.Item?.Enabled == false
-            ? Mezclar(Paleta.Foreground, Paleta.Background, 0.55)
+            ? TerminalPalette.Mezclar(Paleta.Foreground, Paleta.Background, 0.55)
             : Paleta.Foreground;
 
         base.OnRenderItemText(e);
     }
 
-    private static Color Mezclar(Color a, Color b, double proporcion) => Color.FromArgb(
-        (int)(a.R + ((b.R - a.R) * proporcion)),
-        (int)(a.G + ((b.G - a.G) * proporcion)),
-        (int)(a.B + ((b.B - a.B) * proporcion)));
-
+    /// <summary>Los colores del menú, sacados de la paleta del terminal.</summary>
+    /// <param name="paleta">La paleta del tema activo.</param>
     private sealed class Colores(TerminalPalette paleta) : ProfessionalColorTable
     {
         private Color Fondo => paleta.Background;
 
-        private Color Realce => Mezclar(paleta.Background, paleta.Foreground, 0.22);
+        private Color Realce => TerminalPalette.Mezclar(paleta.Background, paleta.Foreground, 0.22);
 
-        private Color Borde => Mezclar(paleta.Background, paleta.Foreground, 0.35);
+        private Color Borde => TerminalPalette.Mezclar(paleta.Background, paleta.Foreground, 0.35);
 
         public override Color ToolStripDropDownBackground => Fondo;
 

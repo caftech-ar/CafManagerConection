@@ -37,14 +37,22 @@ public sealed class VtEmulator
     private const string GraficosDec = " ◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·";
 
     private const int MaximoDeParametros = 32;
+    private const int MaximoDeValores = MaximoDeParametros * 4;
     private const int MaximoDeCadena = 4096;
 
     private readonly Decoder _decoder = new UTF8Encoding(false).GetDecoder();
     private readonly char[] _chars = new char[4096];
     private readonly StringBuilder _osc = new();
     private readonly StringBuilder _intermedios = new();
-    private readonly List<int[]> _parametros = [];
-    private readonly List<int> _subParametros = [];
+
+    /// <summary>Los valores de todos los parámetros de la secuencia en curso, con sus subparámetros a continuación.</summary>
+    private readonly int[] _valores = new int[MaximoDeValores];
+
+    /// <summary>Dónde empieza cada parámetro en <see cref="_valores"/>; el siguiente al último marca dónde empieza el que se está leyendo.</summary>
+    private readonly int[] _inicios = new int[MaximoDeParametros + 1];
+
+    private int _cantidadDeParametros;
+    private int _cantidadDeValores;
 
     private State _state = State.Ground;
     private char _prefijo;
@@ -61,16 +69,17 @@ public sealed class VtEmulator
     private bool _g1Grafico;
     private bool _usandoG1;
 
-    private bool _mouse9;
-    private bool _mouse1000;
-    private bool _mouse1002;
-    private bool _mouse1003;
-    private bool _mouse1005;
-    private bool _mouse1015;
+    /// <summary>El último modo de reporte de mouse que se pidió: cada uno reemplaza al anterior, como en xterm.</summary>
+    private ModoDeMouse _modoDeMouse;
+
+    /// <summary>La última codificación de coordenadas que se pidió.</summary>
+    private CodificacionDeMouse _codificacionDeMouse;
 
     private readonly TerminalBuffer _main;
     private TerminalBuffer? _alternate;
 
+    /// <summary>Crea el emulador sobre el búfer de la pantalla principal.</summary>
+    /// <param name="buffer">La pantalla principal.</param>
     public VtEmulator(TerminalBuffer buffer)
     {
         _main = buffer;
@@ -96,26 +105,19 @@ public sealed class VtEmulator
     public bool TecladoNumericoEnModoAplicacion { get; private set; }
 
     /// <summary>Modo ?1000: reporte de clic y suelte del mouse.</summary>
-    public bool MouseTrackingNormal => _mouse1000;
+    public bool MouseTrackingNormal => _modoDeMouse == ModoDeMouse.Normal;
 
-    /// <summary>Modo ?1002: como <see cref="MouseTrackingNormal"/> más el arrastre con botón apretado.</summary>
-    public bool MouseTrackingButtonEvent => _mouse1002;
+    /// <summary>Modo ?1002: clic, suelte y arrastre con botón apretado.</summary>
+    public bool MouseTrackingButtonEvent => _modoDeMouse == ModoDeMouse.Arrastre;
 
     /// <summary>Modo ?1006: coordenadas del reporte de mouse en formato SGR, sin límite de columnas.</summary>
-    public bool MouseTrackingSgr { get; private set; }
+    public bool MouseTrackingSgr => _codificacionDeMouse == CodificacionDeMouse.Sgr;
 
-    public ModoDeMouse ModoDeMouse =>
-        _mouse1003 ? ModoDeMouse.Todo
-        : _mouse1002 ? ModoDeMouse.Arrastre
-        : _mouse1000 ? ModoDeMouse.Normal
-        : _mouse9 ? ModoDeMouse.X10
-        : ModoDeMouse.Ninguno;
+    /// <summary>Qué eventos del mouse se reportan: el último modo pedido, o ninguno si se apagó cualquiera.</summary>
+    public ModoDeMouse ModoDeMouse => _modoDeMouse;
 
-    public CodificacionDeMouse CodificacionDeMouse =>
-        MouseTrackingSgr ? CodificacionDeMouse.Sgr
-        : _mouse1015 ? CodificacionDeMouse.Urxvt
-        : _mouse1005 ? CodificacionDeMouse.Utf8
-        : CodificacionDeMouse.X10;
+    /// <summary>Cómo viajan las coordenadas: la última codificación pedida.</summary>
+    public CodificacionDeMouse CodificacionDeMouse => _codificacionDeMouse;
 
     /// <summary>Modo ?1004: la aplicación quiere enterarse cuando el terminal gana o pierde el foco.</summary>
     public bool ReportarFoco { get; private set; }
@@ -134,6 +136,8 @@ public sealed class VtEmulator
     /// <summary>Llegó BEL.</summary>
     public event EventHandler? Campana;
 
+    /// <summary>Interpreta lo que mandó el servidor, en UTF-8, y lo aplica al búfer activo.</summary>
+    /// <param name="data">Los bytes; una secuencia o un carácter partido entre dos llamadas sigue en la próxima.</param>
     public void Write(ReadOnlySpan<byte> data)
     {
         if (data.Length == 0)
@@ -141,18 +145,28 @@ public sealed class VtEmulator
             return;
         }
 
-        // Se procesa por tramos: el transporte lee de a 8 KB contra 4 K de búfer de caracteres y GetChars lanzaba ArgumentException.
         while (!data.IsEmpty)
         {
-            var tramo = Math.Min(data.Length, _chars.Length);
-            var count = _decoder.GetChars(data[..tramo], _chars, flush: false);
+            _decoder.Convert(data, _chars, flush: false, out var bytesUsados, out var count, out _);
 
             for (var i = 0; i < count; i++)
             {
-                ProcesarUtf16(_chars[i]);
+                var fin = FinDelTramoAscii(i, count);
+
+                if (fin > i)
+                {
+                    Buffer.WriteAscii(_chars.AsSpan(i, fin - i), _foreground, _background, _flags);
+                    _ultimoImpreso = _chars[fin - 1];
+                    _altoPendiente = '\0';
+                    i = fin - 1;
+                }
+                else
+                {
+                    ProcesarUtf16(_chars[i]);
+                }
             }
 
-            data = data[tramo..];
+            data = data[bytesUsados..];
         }
 
         Updated?.Invoke(this, EventArgs.Empty);
@@ -189,16 +203,15 @@ public sealed class VtEmulator
         Process(c);
     }
 
+    /// <summary>Avanza la máquina de estados con un carácter.</summary>
+    /// <param name="c">El punto de código.</param>
     private void Process(int c)
     {
-        // CAN y SUB abortan cualquier secuencia; ESC la reinicia. Valen en todos los estados salvo dentro de cadenas.
         if (c is 0x18 or 0x1a)
         {
-            if (_state is not (State.Osc or State.Cadena or State.CadenaEscape))
-            {
-                _state = State.Ground;
-                return;
-            }
+            _osc.Clear();
+            _state = State.Ground;
+            return;
         }
 
         switch (_state)
@@ -332,12 +345,14 @@ public sealed class VtEmulator
         _state = State.Escape;
     }
 
+    /// <summary>Deja la secuencia CSI vacía, lista para juntar prefijo, parámetros e intermedios.</summary>
     private void EmpezarCsi()
     {
         _prefijo = '\0';
         _intermedios.Clear();
-        _parametros.Clear();
-        _subParametros.Clear();
+        _cantidadDeParametros = 0;
+        _cantidadDeValores = 0;
+        _inicios[0] = 0;
         _valor = -1;
         _state = State.Csi;
     }
@@ -359,6 +374,8 @@ public sealed class VtEmulator
         Imprimir(c);
     }
 
+    /// <summary>Escribe un carácter imprimible en el cursor, con su ancho y el juego de caracteres activo.</summary>
+    /// <param name="c">El punto de código.</param>
     private void Imprimir(int c)
     {
         var ancho = AnchoDeCaracter.De(c);
@@ -381,11 +398,34 @@ public sealed class VtEmulator
         }
     }
 
+    /// <summary>Hasta dónde llega, desde <paramref name="desde"/>, un tramo de ASCII imprimible que se puede escribir de una vez: sin secuencia en curso ni juego gráfico de DEC.</summary>
+    /// <param name="desde">Primer índice en el bloque decodificado.</param>
+    /// <param name="hasta">Índice siguiente al último carácter decodificado.</param>
+    /// <returns>El índice siguiente al tramo; igual a <paramref name="desde"/> si no hay tramo.</returns>
+    private int FinDelTramoAscii(int desde, int hasta)
+    {
+        if (_state != State.Ground || (_usandoG1 ? _g1Grafico : _g0Grafico))
+        {
+            return desde;
+        }
+
+        var fin = desde;
+
+        while (fin < hasta && _chars[fin] is >= ' ' and <= '~')
+        {
+            fin++;
+        }
+
+        return fin;
+    }
+
     private char Traducir(char c) =>
         (_usandoG1 ? _g1Grafico : _g0Grafico) && c is >= '\x5f' and <= '\x7e'
             ? GraficosDec[c - '\x5f']
             : c;
 
+    /// <summary>Atiende el carácter que sigue a ESC.</summary>
+    /// <param name="c">El punto de código.</param>
     private void Escape(int c)
     {
         if (c == 0x1b)
@@ -402,7 +442,7 @@ public sealed class VtEmulator
 
         if (c is >= 0x20 and <= 0x2f)
         {
-            _intermedios.Append((char)c);
+            AgregarIntermedio(c);
             _state = State.EscapeIntermedio;
             return;
         }
@@ -462,6 +502,8 @@ public sealed class VtEmulator
         }
     }
 
+    /// <summary>Atiende el carácter que sigue a un ESC con intermedio, como la elección de juego de caracteres.</summary>
+    /// <param name="c">El punto de código.</param>
     private void EscapeIntermedio(int c)
     {
         if (c == 0x1b)
@@ -478,7 +520,7 @@ public sealed class VtEmulator
 
         if (c is >= 0x20 and <= 0x2f)
         {
-            _intermedios.Append((char)c);
+            AgregarIntermedio(c);
             return;
         }
 
@@ -499,6 +541,16 @@ public sealed class VtEmulator
             case '#' when c == '8':
                 Decaln();
                 break;
+        }
+    }
+
+    /// <summary>Guarda un intermedio de una secuencia ESC; pasado el tope se descarta.</summary>
+    /// <param name="c">El intermedio, entre <c>0x20</c> y <c>0x2f</c>.</param>
+    private void AgregarIntermedio(int c)
+    {
+        if (_intermedios.Length < MaximoDeParametros)
+        {
+            _intermedios.Append((char)c);
         }
     }
 
@@ -525,6 +577,8 @@ public sealed class VtEmulator
         Buffer.CursorY = 0;
     }
 
+    /// <summary>Junta parámetros e intermedios de una secuencia CSI y la ejecuta al llegar el final.</summary>
+    /// <param name="c">El punto de código.</param>
     private void Csi(int c)
     {
         switch (c)
@@ -545,7 +599,7 @@ public sealed class VtEmulator
                 return;
 
             case ':':
-                _subParametros.Add(_valor);
+                AgregarValor(_valor);
                 _valor = -1;
                 return;
 
@@ -554,7 +608,7 @@ public sealed class VtEmulator
                 return;
 
             case >= '<' and <= '?':
-                if (_parametros.Count == 0 && _valor < 0 && _subParametros.Count == 0 && _prefijo == '\0' && _intermedios.Length == 0)
+                if (_cantidadDeValores == 0 && _valor < 0 && _prefijo == '\0' && _intermedios.Length == 0)
                 {
                     _prefijo = (char)c;
                 }
@@ -565,12 +619,12 @@ public sealed class VtEmulator
 
                 return;
 
-            case >= 0x20 and <= 0x2f:
+            case >= 0x20 and <= 0x2f when _intermedios.Length < MaximoDeParametros:
                 _intermedios.Append((char)c);
                 return;
 
             case >= 0x40 and <= 0x7e:
-                if (_valor >= 0 || _subParametros.Count > 0 || _parametros.Count > 0)
+                if (_valor >= 0 || _cantidadDeValores > 0)
                 {
                     CerrarParametro();
                 }
@@ -585,15 +639,30 @@ public sealed class VtEmulator
         }
     }
 
+    /// <summary>Suma un valor al parámetro que se está leyendo; pasado el tope se descarta.</summary>
+    /// <param name="valor">El número leído, o -1 si vino vacío.</param>
+    private void AgregarValor(int valor)
+    {
+        if (_cantidadDeValores < MaximoDeValores)
+        {
+            _valores[_cantidadDeValores++] = valor;
+        }
+    }
+
+    /// <summary>Cierra el parámetro que se está leyendo; pasado el tope de parámetros se descarta entero.</summary>
     private void CerrarParametro()
     {
-        if (_parametros.Count < MaximoDeParametros)
+        AgregarValor(_valor);
+
+        if (_cantidadDeValores > _inicios[_cantidadDeParametros] && _cantidadDeParametros < MaximoDeParametros)
         {
-            _subParametros.Add(_valor);
-            _parametros.Add([.. _subParametros]);
+            _inicios[++_cantidadDeParametros] = _cantidadDeValores;
+        }
+        else
+        {
+            _cantidadDeValores = _inicios[_cantidadDeParametros];
         }
 
-        _subParametros.Clear();
         _valor = -1;
     }
 
@@ -614,7 +683,12 @@ public sealed class VtEmulator
     }
 
     /// <summary>El parámetro principal número <paramref name="i"/>; -1 si vino vacío o no vino.</summary>
-    private int Crudo(int i) => i < _parametros.Count ? _parametros[i][0] : -1;
+    private int Crudo(int i) => i < _cantidadDeParametros ? _valores[_inicios[i]] : -1;
+
+    /// <summary>El parámetro número <paramref name="i"/> con sus subparámetros: el primero es el principal.</summary>
+    /// <param name="i">Índice del parámetro; tiene que ser menor que la cantidad leída.</param>
+    private ReadOnlySpan<int> Parametro(int i) =>
+        _valores.AsSpan(_inicios[i], _inicios[i + 1] - _inicios[i]);
 
     /// <summary>El parámetro con el valor por omisión de las secuencias de movimiento: vacío o cero valen <paramref name="omision"/>.</summary>
     private int Arg(int i, int omision = 1)
@@ -674,6 +748,8 @@ public sealed class VtEmulator
         }
     }
 
+    /// <summary>Ejecuta una secuencia CSI sin prefijo.</summary>
+    /// <param name="final">El carácter final de la secuencia.</param>
     private void CsiComun(char final)
     {
         var b = Buffer;
@@ -730,7 +806,7 @@ public sealed class VtEmulator
             case 'X': b.EraseChars(Arg(0)); break;
 
             case 'S': b.ScrollUp(Arg(0)); break;
-            case 'T' when _parametros.Count <= 1: b.ScrollDown(Arg(0)); break;
+            case 'T' when _cantidadDeParametros <= 1: b.ScrollDown(Arg(0)); break;
 
             case 'b' when _ultimoImpreso >= 0:
                 for (var i = Math.Min(Arg(0), 65535); i > 0; i--)
@@ -816,11 +892,13 @@ public sealed class VtEmulator
         };
     }
 
+    /// <summary>Activa o desactiva los modos ANSI pedidos (SM y RM).</summary>
+    /// <param name="activar">True para SM, false para RM.</param>
     private void ModosAnsi(bool activar)
     {
-        foreach (var p in _parametros)
+        for (var i = 0; i < _cantidadDeParametros; i++)
         {
-            switch (p[0])
+            switch (Crudo(i))
             {
                 case 4:
                     Buffer.InsertMode = activar;
@@ -833,11 +911,13 @@ public sealed class VtEmulator
         }
     }
 
+    /// <summary>Activa o desactiva los modos privados DEC pedidos (DECSET y DECRST).</summary>
+    /// <param name="activar">True para DECSET, false para DECRST.</param>
     private void ModosDec(bool activar)
     {
-        foreach (var p in _parametros)
+        for (var i = 0; i < _cantidadDeParametros; i++)
         {
-            switch (p[0])
+            switch (Crudo(i))
             {
                 case 1:
                     ApplicationCursorKeys = activar;
@@ -891,15 +971,30 @@ public sealed class VtEmulator
                     BracketedPaste = activar;
                     break;
 
-                case 9: _mouse9 = activar; break;
-                case 1000: _mouse1000 = activar; break;
-                case 1002: _mouse1002 = activar; break;
-                case 1003: _mouse1003 = activar; break;
+                case 9: _modoDeMouse = activar ? ModoDeMouse.X10 : ModoDeMouse.Ninguno; break;
+                case 1000: _modoDeMouse = activar ? ModoDeMouse.Normal : ModoDeMouse.Ninguno; break;
+                case 1002: _modoDeMouse = activar ? ModoDeMouse.Arrastre : ModoDeMouse.Ninguno; break;
+                case 1003: _modoDeMouse = activar ? ModoDeMouse.Todo : ModoDeMouse.Ninguno; break;
                 case 1004: ReportarFoco = activar; break;
-                case 1005: _mouse1005 = activar; break;
-                case 1006: MouseTrackingSgr = activar; break;
-                case 1015: _mouse1015 = activar; break;
+                case 1005: CambiarCodificacion(CodificacionDeMouse.Utf8, activar); break;
+                case 1006: CambiarCodificacion(CodificacionDeMouse.Sgr, activar); break;
+                case 1015: CambiarCodificacion(CodificacionDeMouse.Urxvt, activar); break;
             }
+        }
+    }
+
+    /// <summary>Pide o suelta una codificación de coordenadas: pedirla reemplaza a la anterior y soltarla sólo vale si es la vigente, como en xterm.</summary>
+    /// <param name="codificacion">La codificación del modo.</param>
+    /// <param name="activar">Si el modo se pidió o se soltó.</param>
+    private void CambiarCodificacion(CodificacionDeMouse codificacion, bool activar)
+    {
+        if (activar)
+        {
+            _codificacionDeMouse = codificacion;
+        }
+        else if (_codificacionDeMouse == codificacion)
+        {
+            _codificacionDeMouse = CodificacionDeMouse.X10;
         }
     }
 
@@ -914,11 +1009,14 @@ public sealed class VtEmulator
             12 => CursorParpadea,
             25 => Buffer.CursorVisible,
             47 or 1047 or 1049 => EnPantallaAlternativa,
-            1000 => _mouse1000,
-            1002 => _mouse1002,
-            1003 => _mouse1003,
+            9 => _modoDeMouse == ModoDeMouse.X10,
+            1000 => _modoDeMouse == ModoDeMouse.Normal,
+            1002 => _modoDeMouse == ModoDeMouse.Arrastre,
+            1003 => _modoDeMouse == ModoDeMouse.Todo,
             1004 => ReportarFoco,
-            1006 => MouseTrackingSgr,
+            1005 => _codificacionDeMouse == CodificacionDeMouse.Utf8,
+            1006 => _codificacionDeMouse == CodificacionDeMouse.Sgr,
+            1015 => _codificacionDeMouse == CodificacionDeMouse.Urxvt,
             2004 => BracketedPaste,
             _ => null,
         };
@@ -936,6 +1034,7 @@ public sealed class VtEmulator
             Buffer.CursorX, Buffer.CursorY, _foreground, _background, _flags,
             _g0Grafico, _g1Grafico, _usandoG1, Buffer.OriginMode, Buffer.WrapPending);
 
+    /// <summary>Restaura cursor, atributos y modo de origen guardados con DECSC; sin nada guardado, vuelve a los valores iniciales.</summary>
     private void RestaurarCursor()
     {
         if (Buffer.Guardado is not { } g)
@@ -943,6 +1042,13 @@ public sealed class VtEmulator
             Buffer.OriginMode = false;
             Buffer.CursorX = 0;
             Buffer.CursorY = 0;
+            _foreground = TerminalCell.DefaultColor;
+            _background = TerminalCell.DefaultColor;
+            _flags = CellFlags.None;
+            _g0Grafico = false;
+            _g1Grafico = false;
+            _usandoG1 = false;
+            Buffer.FondoDeBorrado = TerminalCell.DefaultColor;
             return;
         }
 
@@ -1060,14 +1166,15 @@ public sealed class VtEmulator
     /// <summary>Atributos gráficos (SGR): colores y estilos. Acepta los subparámetros con dos puntos (<c>38:2::r:g:b</c>, <c>4:3</c>).</summary>
     private void ApplyGraphics()
     {
-        if (_parametros.Count == 0)
+        if (_cantidadDeParametros == 0)
         {
-            _parametros.Add([0]);
+            _valor = 0;
+            CerrarParametro();
         }
 
-        for (var i = 0; i < _parametros.Count; i++)
+        for (var i = 0; i < _cantidadDeParametros; i++)
         {
-            var p = _parametros[i];
+            var p = Parametro(i);
             var code = Math.Max(0, p[0]);
 
             switch (code)
@@ -1136,7 +1243,7 @@ public sealed class VtEmulator
     /// <summary>Lee <c>5;n</c> o <c>2;r;g;b</c>, sea en parámetros sueltos o como subparámetros.</summary>
     private int? LeerColorExtendido(ref int i)
     {
-        var p = _parametros[i];
+        var p = Parametro(i);
 
         if (p.Length > 1)
         {
@@ -1159,14 +1266,14 @@ public sealed class VtEmulator
 
         switch (Crudo(i + 1))
         {
-            case 5 when i + 2 < _parametros.Count:
+            case 5 when i + 2 < _cantidadDeParametros:
                 {
                     var indice = Math.Clamp(Crudo(i + 2), 0, 255);
                     i += 2;
                     return indice;
                 }
 
-            case 2 when i + 4 < _parametros.Count:
+            case 2 when i + 4 < _cantidadDeParametros:
                 {
                     var rgb = TerminalCell.Rgb(Math.Max(0, Crudo(i + 2)), Math.Max(0, Crudo(i + 3)), Math.Max(0, Crudo(i + 4)));
                     i += 4;
@@ -1258,6 +1365,7 @@ public sealed class VtEmulator
         Buffer.FondoDeBorrado = TerminalCell.DefaultColor;
     }
 
+    /// <summary>Vuelve al estado inicial del terminal, como RIS.</summary>
     public void Reset()
     {
         _foreground = TerminalCell.DefaultColor;
@@ -1266,8 +1374,8 @@ public sealed class VtEmulator
         ApplicationCursorKeys = false;
         BracketedPaste = false;
         TecladoNumericoEnModoAplicacion = false;
-        _mouse9 = _mouse1000 = _mouse1002 = _mouse1003 = _mouse1005 = _mouse1015 = false;
-        MouseTrackingSgr = false;
+        _modoDeMouse = ModoDeMouse.Ninguno;
+        _codificacionDeMouse = CodificacionDeMouse.X10;
         ReportarFoco = false;
         SaltoConRetorno = false;
         FormaDeCursor = FormaDeCursor.Bloque;

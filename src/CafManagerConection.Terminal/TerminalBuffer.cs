@@ -52,7 +52,7 @@ public struct TerminalCell
     /// <summary>Lo que aporta la celda al copiar: nada si es la cola de un carácter ancho.</summary>
     public readonly void AppendTo(StringBuilder sb)
     {
-        if (Flags.HasFlag(CellFlags.WideTail))
+        if ((Flags & CellFlags.WideTail) != 0)
         {
             return;
         }
@@ -75,13 +75,25 @@ public sealed record CursorGuardado(
 
 public sealed class TerminalBuffer
 {
+    /// <summary>Cuántas marcas combinantes admite una celda sobre su carácter base.</summary>
+    public const int MaximoDeMarcasPorCelda = 5;
+
     private TerminalCell[,] _cells;
-    private readonly List<TerminalCell[]> _scrollback = [];
     private bool[] _tabs;
+
+    /// <summary>El historial en anillo: la fila más vieja está en <see cref="_primeraDelAnillo"/>.</summary>
+    private TerminalCell[][] _anillo = [];
+    private int _primeraDelAnillo;
+    private int _filasEnAnillo;
+    private int _scrollbackLimit;
 
     private int _cursorX;
     private int _cursorY;
 
+    /// <summary>Crea un búfer vacío del tamaño pedido.</summary>
+    /// <param name="columns">Columnas; al menos 1.</param>
+    /// <param name="rows">Filas; al menos 1.</param>
+    /// <param name="scrollbackLimit">Cuántas líneas guarda el historial.</param>
     public TerminalBuffer(int columns, int rows, int scrollbackLimit = 10_000)
     {
         Columns = Math.Max(1, columns);
@@ -100,7 +112,33 @@ public sealed class TerminalBuffer
     /// <summary>Ancho de lo que se guarda, que nunca baja: al angostarse la ventana el texto que sale del borde derecho sigue ahí y vuelve al ensanchar.</summary>
     private int AnchoGuardado => _cells.GetLength(1);
 
-    public int ScrollbackLimit { get; set; }
+    /// <summary>Cuántas líneas guarda el historial. Al bajarlo se descartan las más viejas.</summary>
+    public int ScrollbackLimit
+    {
+        get => _scrollbackLimit;
+        set
+        {
+            var capacidad = Math.Max(0, value);
+            _scrollbackLimit = value;
+
+            if (capacidad == _anillo.Length)
+            {
+                return;
+            }
+
+            var conservadas = Math.Min(_filasEnAnillo, capacidad);
+            var nuevo = new TerminalCell[capacidad][];
+
+            for (var i = 0; i < conservadas; i++)
+            {
+                nuevo[i] = FilaDelAnillo(_filasEnAnillo - conservadas + i);
+            }
+
+            _anillo = nuevo;
+            _primeraDelAnillo = 0;
+            _filasEnAnillo = conservadas;
+        }
+    }
 
     /// <summary>Columna del cursor, siempre dentro de la pantalla. Moverlo cancela el salto de línea pendiente.</summary>
     public int CursorX
@@ -150,14 +188,12 @@ public sealed class TerminalBuffer
 
     private readonly VistaFinal _vistaHistorial;
 
-    /// <summary>Las últimas N entradas de una lista, sin copiarlas.</summary>
+    /// <summary>El historial de la más vieja a la más nueva, sin copiarlo.</summary>
     private sealed class VistaFinal(TerminalBuffer dueño) : IReadOnlyList<TerminalCell[]>
     {
-        private int Desde => Math.Max(0, dueño._scrollback.Count - Count);
+        public int Count => dueño._filasEnAnillo;
 
-        public int Count => Math.Min(dueño._scrollback.Count, dueño.ScrollbackLimit);
-
-        public TerminalCell[] this[int index] => dueño._scrollback[Desde + index];
+        public TerminalCell[] this[int index] => dueño.FilaDelAnillo(index);
 
         public IEnumerator<TerminalCell[]> GetEnumerator()
         {
@@ -172,7 +208,17 @@ public sealed class TerminalBuffer
     }
 
     /// <summary>Descarta el historial. Lo que está en pantalla no se toca.</summary>
-    public void ClearScrollback() => _scrollback.Clear();
+    public void ClearScrollback()
+    {
+        Array.Clear(_anillo);
+        _primeraDelAnillo = 0;
+        _filasEnAnillo = 0;
+    }
+
+    /// <summary>La fila número <paramref name="indice"/> del historial, contando desde la más vieja.</summary>
+    /// <param name="indice">Entre 0 y la cantidad de filas guardadas.</param>
+    private TerminalCell[] FilaDelAnillo(int indice) =>
+        _anillo[(_primeraDelAnillo + indice) % _anillo.Length];
 
     /// <summary>Se dispara con el texto de cada línea que deja la pantalla y pasa al historial.</summary>
     public event EventHandler<string>? LineaArchivada;
@@ -216,7 +262,17 @@ public sealed class TerminalBuffer
 
     public int ScrollBottom { get; set; }
 
+    /// <summary>La celda de una posición de la pantalla, para leerla o cambiarla en el lugar.</summary>
+    /// <param name="row">Fila, desde 0.</param>
+    /// <param name="column">Columna, desde 0.</param>
+    /// <returns>Una referencia a la celda.</returns>
     public ref TerminalCell At(int row, int column) => ref _cells[row, column];
+
+    /// <summary>Las celdas visibles de una fila de la pantalla, sin copiarlas.</summary>
+    /// <param name="fila">Fila de la pantalla, entre 0 y <see cref="Rows"/>.</param>
+    /// <returns>Una vista que deja de valer si el búfer cambia de tamaño.</returns>
+    internal ReadOnlySpan<TerminalCell> FilaDePantalla(int fila) =>
+        System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref _cells[fila, 0], Columns);
 
     private TerminalCell Blanco => new()
     {
@@ -275,13 +331,18 @@ public sealed class TerminalBuffer
             return;
         }
 
-        if (_cells[row, columna].Flags.HasFlag(CellFlags.WideTail))
+        if ((_cells[row, columna].Flags & CellFlags.WideTail) != 0)
         {
             _cells[row, columna - 1] = Blanco;
             _cells[row, columna] = Blanco;
         }
     }
 
+    /// <summary>Escribe un carácter de una columna en el cursor y avanza.</summary>
+    /// <param name="c">El carácter.</param>
+    /// <param name="foreground">Color de la letra.</param>
+    /// <param name="background">Color del fondo.</param>
+    /// <param name="flags">Atributos de la celda.</param>
     public void Write(char c, int foreground, int background, CellFlags flags) =>
         Write(c, null, 1, foreground, background, flags);
 
@@ -289,6 +350,9 @@ public sealed class TerminalBuffer
     /// <param name="c">El carácter, o el reemplazo para buscar cuando no entra en un <see cref="char"/>.</param>
     /// <param name="extra">El texto completo cuando no entra en un <see cref="char"/>.</param>
     /// <param name="ancho">Columnas que ocupa: 1 o 2.</param>
+    /// <param name="foreground">Color de la letra, de la paleta o con <see cref="TerminalCell.RgbFlag"/>.</param>
+    /// <param name="background">Color del fondo, de la paleta o con <see cref="TerminalCell.RgbFlag"/>.</param>
+    /// <param name="flags">Atributos de la celda.</param>
     public void Write(char c, string? extra, int ancho, int foreground, int background, CellFlags flags)
     {
         if (CursorY < 0 || CursorY >= Rows)
@@ -322,8 +386,15 @@ public sealed class TerminalBuffer
             InsertChars(ancho);
         }
 
-        PartirAncho(CursorY, CursorX);
-        PartirAncho(CursorY, CursorX + ancho);
+        var x = CursorX;
+        var colaAlEmpezar = (_cells[CursorY, x].Flags & CellFlags.WideTail) != 0;
+        var colaAlTerminar = x + ancho < AnchoGuardado && (_cells[CursorY, x + ancho].Flags & CellFlags.WideTail) != 0;
+
+        if (colaAlEmpezar || colaAlTerminar)
+        {
+            PartirAncho(CursorY, x);
+            PartirAncho(CursorY, x + ancho);
+        }
 
         _cells[CursorY, CursorX] = new TerminalCell
         {
@@ -358,7 +429,66 @@ public sealed class TerminalBuffer
         }
     }
 
-    /// <summary>Suma una marca combinante (acento suelto, selector de variante) al último carácter escrito.</summary>
+    /// <summary>Escribe un tramo de caracteres de una columna desde el cursor y avanza, con el mismo resultado que escribirlos de a uno.</summary>
+    /// <param name="tramo">Caracteres ASCII imprimibles, ya traducidos.</param>
+    /// <param name="foreground">Color del texto.</param>
+    /// <param name="background">Color del fondo.</param>
+    /// <param name="flags">Atributos; los de carácter ancho se ignoran.</param>
+    public void WriteAscii(ReadOnlySpan<char> tramo, int foreground, int background, CellFlags flags)
+    {
+        if (!AutoWrap || InsertMode || Columns < 2)
+        {
+            foreach (var c in tramo)
+            {
+                Write(c, null, 1, foreground, background, flags);
+            }
+
+            return;
+        }
+
+        var plantilla = new TerminalCell
+        {
+            Foreground = foreground,
+            Background = background,
+            Flags = flags & ~(CellFlags.Wide | CellFlags.WideTail),
+        };
+
+        while (!tramo.IsEmpty && CursorY >= 0 && CursorY < Rows)
+        {
+            if (WrapPending)
+            {
+                CarriageReturnAndLineFeed();
+            }
+
+            var x = CursorX;
+            var cabe = Math.Min(tramo.Length, Columns - x);
+
+            PartirAncho(CursorY, x);
+            PartirAncho(CursorY, x + cabe);
+
+            for (var i = 0; i < cabe; i++)
+            {
+                ref var celda = ref _cells[CursorY, x + i];
+                celda = plantilla;
+                celda.Char = tramo[i];
+            }
+
+            if (x + cabe >= Columns)
+            {
+                _cursorX = Columns - 1;
+                WrapPending = true;
+            }
+            else
+            {
+                CursorX = x + cabe;
+            }
+
+            tramo = tramo[cabe..];
+        }
+    }
+
+    /// <summary>Suma una marca combinante (acento suelto, selector de variante) al último carácter escrito; pasadas <see cref="MaximoDeMarcasPorCelda"/>, se descarta.</summary>
+    /// <param name="marca">La marca, como texto: puede ocupar dos <see cref="char"/>.</param>
     public void Combinar(string marca)
     {
         if (CursorY < 0 || CursorY >= Rows)
@@ -373,13 +503,34 @@ public sealed class TerminalBuffer
             return;
         }
 
-        if (_cells[CursorY, x].Flags.HasFlag(CellFlags.WideTail) && x > 0)
+        if ((_cells[CursorY, x].Flags & CellFlags.WideTail) != 0 && x > 0)
         {
             x--;
         }
 
         ref var celda = ref _cells[CursorY, x];
+
+        if (CantidadDeMarcas(celda.Extra) >= MaximoDeMarcasPorCelda)
+        {
+            return;
+        }
+
         celda.Extra = (celda.Extra ?? celda.Char.ToString()) + marca;
+    }
+
+    /// <summary>Cuántas marcas combinantes lleva el texto de una celda, sin contar el carácter base.</summary>
+    /// <param name="texto">El <see cref="TerminalCell.Extra"/> de la celda, o null si no tiene.</param>
+    /// <returns>La cantidad de códigos Unicode después del primero.</returns>
+    private static int CantidadDeMarcas(string? texto)
+    {
+        var codigos = 0;
+
+        foreach (var _ in (texto ?? string.Empty).EnumerateRunes())
+        {
+            codigos++;
+        }
+
+        return Math.Max(0, codigos - 1);
     }
 
     private void CarriageReturnAndLineFeed()
@@ -417,74 +568,74 @@ public sealed class TerminalBuffer
         WrapPending = false;
     }
 
-    /// <summary>Desplaza la región activa una línea; la que sale por arriba va al historial.</summary>
+    /// <summary>Desplaza la región activa hacia arriba; si la región es la pantalla entera, las filas que salen van al historial.</summary>
+    /// <param name="lines">Cuántas filas se desplaza; se recorta al alto de la región.</param>
     public void ScrollUp(int lines = 1)
     {
-        lines = Math.Min(lines, ScrollBottom - ScrollTop + 1);
+        var alto = ScrollBottom - ScrollTop + 1;
+        lines = Math.Min(lines, alto);
 
-        for (var n = 0; n < lines; n++)
+        if (lines <= 0)
         {
-            if (ScrollTop == 0 && ScrollBottom == Rows - 1)
-            {
-                ArchivarFila(0);
-            }
-
-            var ancho = ScrollBottom - ScrollTop;
-
-            if (ancho > 0)
-            {
-                var guardado = AnchoGuardado;
-
-                Array.Copy(
-                    _cells,
-                    (ScrollTop + 1) * guardado,
-                    _cells,
-                    ScrollTop * guardado,
-                    ancho * guardado);
-            }
-
-            ClearLine(ScrollBottom);
+            return;
         }
+
+        if (ScrollTop == 0 && ScrollBottom == Rows - 1)
+        {
+            for (var y = 0; y < lines; y++)
+            {
+                ArchivarFila(y);
+            }
+        }
+
+        MoverFilas(ScrollTop + lines, ScrollTop, alto - lines);
+        LimpiarFilas(ScrollBottom - lines + 1, lines);
     }
 
+    /// <summary>Desplaza la región activa hacia abajo; las filas que entran por arriba quedan en blanco.</summary>
+    /// <param name="lines">Cuántas filas se desplaza; se recorta al alto de la región.</param>
     public void ScrollDown(int lines = 1)
     {
-        lines = Math.Min(lines, ScrollBottom - ScrollTop + 1);
+        var alto = ScrollBottom - ScrollTop + 1;
+        lines = Math.Min(lines, alto);
 
-        for (var n = 0; n < lines; n++)
+        if (lines <= 0)
         {
-            MoverFilas(ScrollTop, ScrollBottom, abajoDireccion: true);
-            ClearLine(ScrollTop);
+            return;
         }
+
+        MoverFilas(ScrollTop, ScrollTop + lines, alto - lines);
+        LimpiarFilas(ScrollTop, lines);
     }
 
-    private void MoverFilas(int arriba, int abajo, bool abajoDireccion)
+    /// <summary>Copia filas enteras, con el ancho guardado, de una posición a otra; admite que origen y destino se superpongan.</summary>
+    /// <param name="desde">Primera fila del origen.</param>
+    /// <param name="hacia">Primera fila del destino.</param>
+    /// <param name="cantidad">Cuántas filas se copian; cero o menos no copia nada.</param>
+    private void MoverFilas(int desde, int hacia, int cantidad)
     {
-        var guardado = AnchoGuardado;
-
-        if (abajoDireccion)
+        if (cantidad <= 0)
         {
-            for (var y = abajo; y > arriba; y--)
-            {
-                for (var x = 0; x < guardado; x++)
-                {
-                    _cells[y, x] = _cells[y - 1, x];
-                }
-            }
+            return;
         }
-        else
+
+        var guardado = AnchoGuardado;
+        Array.Copy(_cells, desde * guardado, _cells, hacia * guardado, cantidad * guardado);
+    }
+
+    /// <summary>Deja en blanco filas consecutivas con el fondo de borrado actual.</summary>
+    /// <param name="desde">Primera fila que se limpia.</param>
+    /// <param name="cantidad">Cuántas filas se limpian.</param>
+    private void LimpiarFilas(int desde, int cantidad)
+    {
+        for (var y = desde; y < desde + cantidad; y++)
         {
-            for (var y = arriba; y < abajo; y++)
-            {
-                for (var x = 0; x < guardado; x++)
-                {
-                    _cells[y, x] = _cells[y + 1, x];
-                }
-            }
+            ClearLine(y);
         }
     }
 
     /// <summary>IL: fuera de la región de desplazamiento no hace nada; adentro, deja el cursor en la primera columna.</summary>
+    /// <param name="count">Cuántas líneas en blanco se insertan en la fila del cursor.</param>
     public void InsertLines(int count)
     {
         if (CursorY < ScrollTop || CursorY > ScrollBottom)
@@ -492,17 +643,20 @@ public sealed class TerminalBuffer
             return;
         }
 
-        count = Math.Min(count, ScrollBottom - CursorY + 1);
+        var resto = ScrollBottom - CursorY + 1;
+        count = Math.Min(count, resto);
 
-        for (var n = 0; n < count; n++)
+        if (count > 0)
         {
-            MoverFilas(CursorY, ScrollBottom, abajoDireccion: true);
-            ClearLine(CursorY);
+            MoverFilas(CursorY, CursorY + count, resto - count);
+            LimpiarFilas(CursorY, count);
         }
 
         CursorX = 0;
     }
 
+    /// <summary>DL: fuera de la región de desplazamiento no hace nada; adentro, deja el cursor en la primera columna.</summary>
+    /// <param name="count">Cuántas líneas se borran desde la fila del cursor.</param>
     public void DeleteLines(int count)
     {
         if (CursorY < ScrollTop || CursorY > ScrollBottom)
@@ -510,12 +664,13 @@ public sealed class TerminalBuffer
             return;
         }
 
-        count = Math.Min(count, ScrollBottom - CursorY + 1);
+        var resto = ScrollBottom - CursorY + 1;
+        count = Math.Min(count, resto);
 
-        for (var n = 0; n < count; n++)
+        if (count > 0)
         {
-            MoverFilas(CursorY, ScrollBottom, abajoDireccion: false);
-            ClearLine(ScrollBottom);
+            MoverFilas(CursorY + count, CursorY, resto - count);
+            LimpiarFilas(ScrollBottom - count + 1, count);
         }
 
         CursorX = 0;
@@ -544,6 +699,8 @@ public sealed class TerminalBuffer
         WrapPending = false;
     }
 
+    /// <summary>Inserta blancos en el cursor y corre el resto de la línea a la derecha; lo que pasa del borde se pierde.</summary>
+    /// <param name="count">Cuántas columnas insertar.</param>
     public void InsertChars(int count)
     {
         var fin = Columns;
@@ -563,7 +720,7 @@ public sealed class TerminalBuffer
         }
 
         // Un carácter ancho que quedó partido en el borde derecho se borra.
-        if (_cells[y, fin - 1].Flags.HasFlag(CellFlags.Wide))
+        if ((_cells[y, fin - 1].Flags & CellFlags.Wide) != 0)
         {
             _cells[y, fin - 1] = Blanco;
         }
@@ -702,6 +859,12 @@ public sealed class TerminalBuffer
     /// <param name="fila">Fila de la pantalla que se archiva.</param>
     private void ArchivarFila(int fila)
     {
+        if (_anillo.Length == 0 && LineaArchivada is null)
+        {
+            LineasArchivadas++;
+            return;
+        }
+
         // Se archiva hasta la última columna con contenido: con 220 columnas y celdas de 24 bytes, el relleno cuesta ~5 KB por línea.
         var ultimaConContenido = 0;
 
@@ -721,34 +884,52 @@ public sealed class TerminalBuffer
             }
         }
 
-        var salida = new TerminalCell[ultimaConContenido + 1];
+        var salida = FilaParaArchivar(ultimaConContenido + 1);
 
         for (var x = 0; x < salida.Length; x++)
         {
             salida[x] = _cells[fila, x];
         }
 
-        _scrollback.Add(salida);
         LineasArchivadas++;
 
         if (LineaArchivada is { } suscriptos)
         {
             suscriptos(this, Texto(salida));
         }
+    }
 
-        // Se recorta por tandas del 10 %: con el tope en 10.000 líneas, quitar el primer elemento en cada línea movía 10.000 elementos.
-        var margen = Math.Max(ScrollbackLimit / 10, 1);
-
-        if (_scrollback.Count > ScrollbackLimit + margen)
+    /// <summary>Hace lugar en el historial para una fila nueva; con el historial lleno, sale la más vieja y se reusa si mide igual.</summary>
+    /// <param name="largo">Cuántas celdas va a tener la fila.</param>
+    /// <returns>La fila, ya ubicada como la más nueva del historial, para llenar.</returns>
+    private TerminalCell[] FilaParaArchivar(int largo)
+    {
+        if (_anillo.Length == 0)
         {
-            _scrollback.RemoveRange(0, _scrollback.Count - ScrollbackLimit);
+            return new TerminalCell[largo];
         }
+
+        if (_filasEnAnillo < _anillo.Length)
+        {
+            var nueva = new TerminalCell[largo];
+            _anillo[(_primeraDelAnillo + _filasEnAnillo) % _anillo.Length] = nueva;
+            _filasEnAnillo++;
+            return nueva;
+        }
+
+        var vieja = _anillo[_primeraDelAnillo];
+        var salida = vieja.Length == largo ? vieja : new TerminalCell[largo];
+
+        _anillo[_primeraDelAnillo] = salida;
+        _primeraDelAnillo = (_primeraDelAnillo + 1) % _anillo.Length;
+        return salida;
     }
 
     /// <summary>El texto de una fila tal como se copiaría: sin colas de anchos y con los caracteres completos.</summary>
-    public static string Texto(IEnumerable<TerminalCell> celdas)
+    /// <param name="celdas">Las celdas de una fila o de un tramo.</param>
+    public static string Texto(ReadOnlySpan<TerminalCell> celdas)
     {
-        var sb = new StringBuilder();
+        var sb = new StringBuilder(celdas.Length);
 
         foreach (var celda in celdas)
         {
@@ -758,19 +939,31 @@ public sealed class TerminalBuffer
         return sb.ToString();
     }
 
-    public string LineText(int row)
+    /// <summary>El texto de una fila tal como se copiaría, con la columna de la que sale cada carácter.</summary>
+    /// <param name="celdas">Las celdas de la fila.</param>
+    /// <returns>El texto y, para cada carácter del texto, la columna de su celda.</returns>
+    public static (string Texto, int[] Columnas) TextoConColumnas(ReadOnlySpan<TerminalCell> celdas)
     {
-        if (row < 0 || row >= Rows)
+        var sb = new StringBuilder(celdas.Length);
+        var columnas = new List<int>(celdas.Length);
+
+        for (var x = 0; x < celdas.Length; x++)
         {
-            return string.Empty;
+            var antes = sb.Length;
+            celdas[x].AppendTo(sb);
+
+            for (var i = antes; i < sb.Length; i++)
+            {
+                columnas.Add(x);
+            }
         }
 
-        var sb = new StringBuilder(Columns);
-        for (var x = 0; x < Columns; x++)
-        {
-            _cells[row, x].AppendTo(sb);
-        }
-
-        return sb.ToString().TrimEnd();
+        return (sb.ToString(), columnas.ToArray());
     }
+
+    /// <summary>El texto de una fila de la pantalla, sin los blancos del final.</summary>
+    /// <param name="row">Fila de la pantalla.</param>
+    /// <returns>El texto, o vacío si la fila no existe.</returns>
+    public string LineText(int row) =>
+        row < 0 || row >= Rows ? string.Empty : Texto(FilaDePantalla(row)).TrimEnd();
 }

@@ -3,6 +3,9 @@ using System.Text;
 
 namespace CafManagerConection.Terminal;
 
+/// <summary>Tamaño del terminal en celdas.</summary>
+/// <param name="Columns">Columnas.</param>
+/// <param name="Rows">Filas.</param>
 public readonly record struct TerminalSize(int Columns, int Rows);
 
 /// <summary>Control de terminal: dibuja el búfer y traduce el teclado y el mouse.</summary>
@@ -10,7 +13,8 @@ public readonly record struct TerminalSize(int Columns, int Rows);
 public sealed class TerminalControl : Control
 {
     private readonly VtEmulator _emulator;
-    private TerminalBuffer _buffer;
+    /// <summary>La pantalla que se ve: la principal o, con vim o less, la alternativa.</summary>
+    private TerminalBuffer _buffer => _emulator.Buffer;
     private TerminalPalette _palette = TerminalPalette.Dark;
 
     private Font _font;
@@ -36,12 +40,16 @@ public sealed class TerminalControl : Control
     private readonly NavegadorDeBusqueda _busqueda = new();
     private string _textoBuscado = string.Empty;
 
+    /// <summary>Las líneas archivadas cuando se buscó: las que llegaron después pueden reusar una fila del historial y no llevan resaltado.</summary>
+    private int _lineasArchivadasAlBuscar;
+
     private readonly Dictionary<TerminalCell[], List<int>> _indicesPorLineaHistorial = [];
 
     private readonly Dictionary<int, List<int>> _indicesPorFilaPantalla = [];
 
     private ContextMenuStrip? _menu;
 
+    /// <summary>Crea el control con su emulador, listo para recibir la salida del servidor.</summary>
     public TerminalControl()
     {
         SetStyle(
@@ -53,8 +61,7 @@ public sealed class TerminalControl : Control
 
         TabStop = true;
         _font = new Font("Cascadia Mono", 10f);
-        _buffer = new TerminalBuffer(80, 24);
-        _emulator = new VtEmulator(_buffer);
+        _emulator = new VtEmulator(new TerminalBuffer(80, 24));
         _emulator.Updated += (_, _) => SafeInvalidate();
         _emulator.ResponseRequested += (_, data) => UserInput?.Invoke(this, data);
 
@@ -79,14 +86,16 @@ public sealed class TerminalControl : Control
         remove => _emulator.Principal.LineaArchivada -= value;
     }
 
-    /// <summary>Lo que hay en pantalla ahora, sin el historial.</summary>
+    /// <summary>Lo que hay ahora en la pantalla principal, sin el historial: la alternativa de vim o less no es salida que se guarde.</summary>
     public IEnumerable<string> LineasEnPantalla
     {
         get
         {
-            for (var fila = 0; fila < _buffer.Rows; fila++)
+            var principal = _emulator.Principal;
+
+            for (var fila = 0; fila < principal.Rows; fila++)
             {
-                yield return _buffer.LineText(fila);
+                yield return principal.LineText(fila);
             }
         }
     }
@@ -169,7 +178,6 @@ public sealed class TerminalControl : Control
     private void WriteCore(ReadOnlyMemory<byte> data)
     {
         _emulator.Write(data.Span);
-        _buffer = _emulator.Buffer;
 
         _scrollOffset = 0;
         AjustarSeleccionAlHistorial();
@@ -230,7 +238,6 @@ public sealed class TerminalControl : Control
         }
 
         _emulator.Resize(columnas, filas);
-        _buffer = _emulator.Buffer;
         SizeChangedInCells?.Invoke(this, new TerminalSize(columnas, filas));
         Invalidate();
     }
@@ -255,10 +262,13 @@ public sealed class TerminalControl : Control
         InvalidateCursor();
     }
 
+    /// <summary>Al perder el foco deja de parpadear, suelta los botones reportados y se lo avisa a la aplicación si lo pidió.</summary>
+    /// <param name="e">El evento.</param>
     protected override void OnLostFocus(EventArgs e)
     {
         base.OnLostFocus(e);
         _blink.Stop();
+        SoltarBotonesReportados(todos: true);
 
         if (_emulator.ReportarFoco)
         {
@@ -268,6 +278,8 @@ public sealed class TerminalControl : Control
         InvalidateCursor();
     }
 
+    /// <summary>Dibuja las filas visibles con sus resaltados, el cursor y la barra de desplazamiento.</summary>
+    /// <param name="e">Dónde dibujar.</param>
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -277,28 +289,55 @@ public sealed class TerminalControl : Control
 
         var desplazado = Math.Min(_scrollOffset, _buffer.Scrollback.Count);
 
-        // Sin recortar por e.ClipRectangle, el parpadeo del cursor recorría las 55 filas de una grilla de 220x55 y asignaba ~95 KB dos veces por segundo.
         var filaDesde = _cellHeight > 0 ? Math.Max(0, clip.Top / _cellHeight) : 0;
         var filaHasta = _cellHeight > 0
             ? Math.Min(_buffer.Rows - 1, (clip.Bottom - 1) / _cellHeight)
             : _buffer.Rows - 1;
 
-        for (var fila = filaDesde; fila <= filaHasta; fila++)
+        try
         {
-            var (linea, esHistorial, filaDeBuffer) = FilaEnPantalla(fila);
-
-            if (linea is not null)
+            for (var fila = filaDesde; fila <= filaHasta; fila++)
             {
-                DrawCells(g, linea, fila * _cellHeight, fila, esHistorial, filaDeBuffer);
+                DibujarFila(g, fila, desplazado);
+            }
+
+            DrawCursor(g, desplazado);
+
+            if (clip.IntersectsWith(CanalDeDesplazamiento))
+            {
+                DrawBarraDesplazamiento(g);
             }
         }
-
-        DrawCursor(g, desplazado);
-
-        if (clip.IntersectsWith(CanalDeDesplazamiento))
+        finally
         {
-            DrawBarraDesplazamiento(g);
+            DescartarPinceles();
         }
+    }
+
+    private readonly Dictionary<int, SolidBrush> _pinceles = [];
+
+    /// <summary>El pincel de un color para el pintado en curso; se reusa hasta que el pintado termina.</summary>
+    /// <param name="color">El color, comparado por su valor ARGB.</param>
+    private SolidBrush Pincel(Color color)
+    {
+        if (!_pinceles.TryGetValue(color.ToArgb(), out var pincel))
+        {
+            pincel = new SolidBrush(color);
+            _pinceles[color.ToArgb()] = pincel;
+        }
+
+        return pincel;
+    }
+
+    /// <summary>Libera los pinceles del pintado que terminó.</summary>
+    private void DescartarPinceles()
+    {
+        foreach (var pincel in _pinceles.Values)
+        {
+            pincel.Dispose();
+        }
+
+        _pinceles.Clear();
     }
 
     private const int AnchoBarra = 9;
@@ -385,6 +424,8 @@ public sealed class TerminalControl : Control
         return camino;
     }
 
+    /// <summary>Desplaza el historial para que el pulgar de la barra quede a esa altura.</summary>
+    /// <param name="arriba">Borde de arriba del pulgar, en píxeles del control.</param>
     internal void DesplazarPorPulgar(int arriba)
     {
         var historial = _buffer.Scrollback.Count;
@@ -404,45 +445,53 @@ public sealed class TerminalControl : Control
         Invalidate();
     }
 
-    private (TerminalCell[]? Linea, bool EsHistorial, int FilaDeBuffer) FilaEnPantalla(int pantallaFila)
+    /// <summary>Dibuja una fila de la vista, sea del historial o de la pantalla según cuánto se desplazó.</summary>
+    /// <param name="g">Superficie de dibujo.</param>
+    /// <param name="pantallaFila">Fila de la vista, desde arriba.</param>
+    /// <param name="desplazado">Cuántas filas del historial se ven arriba.</param>
+    private void DibujarFila(Graphics g, int pantallaFila, int desplazado)
     {
-        var scrollback = _buffer.Scrollback;
-        var desplazado = Math.Min(_scrollOffset, scrollback.Count);
+        var y = pantallaFila * _cellHeight;
         var desdeHistorial = desplazado - pantallaFila;
 
         if (desdeHistorial > 0)
         {
-            var indice = scrollback.Count - desdeHistorial;
+            var historial = _buffer.Scrollback;
+            var indice = historial.Count - desdeHistorial;
 
-            return indice >= 0 && indice < scrollback.Count
-                ? (scrollback[indice], true, -1)
-                : (null, true, -1);
+            if (indice < 0 || indice >= historial.Count)
+            {
+                return;
+            }
+
+            var linea = historial[indice];
+            var anteriorALaBusqueda = _buffer.PrimeraLineaViva + indice < _lineasArchivadasAlBuscar;
+            var indices = anteriorALaBusqueda ? _indicesPorLineaHistorial.GetValueOrDefault(linea) : null;
+
+            DrawCells(g, linea, y, pantallaFila, esHistorial: true, indices);
+            return;
         }
 
         var fila = pantallaFila - desplazado;
 
-        if (fila < 0 || fila >= _buffer.Rows)
+        if (fila >= 0 && fila < _buffer.Rows)
         {
-            return (null, false, -1);
+            var indices = _emulator.EnPantallaAlternativa ? null : _indicesPorFilaPantalla.GetValueOrDefault(fila);
+
+            DrawCells(g, _buffer.FilaDePantalla(fila), y, pantallaFila, esHistorial: false, indices);
         }
-
-        var linea = new TerminalCell[_buffer.Columns];
-
-        for (var x = 0; x < _buffer.Columns; x++)
-        {
-            linea[x] = _buffer.At(fila, x);
-        }
-
-        return (linea, false, fila);
     }
 
+    /// <summary>Dibuja las celdas de una fila por tramos de igual presentación, con selección y coincidencias.</summary>
+    /// <param name="g">Superficie de dibujo.</param>
+    /// <param name="linea">Las celdas de la fila.</param>
+    /// <param name="y">Coordenada vertical de la fila.</param>
+    /// <param name="pantallaFila">Fila de la vista, para la selección.</param>
+    /// <param name="esHistorial">Si la fila es del historial, que se dibuja desvanecido.</param>
+    /// <param name="indicesAqui">Índices de las coincidencias de búsqueda de esta fila, o null si no hay.</param>
     private void DrawCells(
-        Graphics g, TerminalCell[] linea, int y, int pantallaFila, bool esHistorial, int filaDeBuffer)
+        Graphics g, ReadOnlySpan<TerminalCell> linea, int y, int pantallaFila, bool esHistorial, List<int>? indicesAqui)
     {
-        var indicesAqui = esHistorial
-            ? (_indicesPorLineaHistorial.TryGetValue(linea, out var porHistorial) ? porHistorial : null)
-            : (_indicesPorFilaPantalla.TryGetValue(filaDeBuffer, out var porFila) ? porFila : null);
-
         (bool Coincide, bool EsActual) Resaltado(int columna)
         {
             if (indicesAqui is null)
@@ -484,14 +533,14 @@ public sealed class TerminalControl : Control
             var frente = _palette.Resolve(celda.Foreground, false, celda.Flags);
             var fondo = _palette.Resolve(celda.Background, true, celda.Flags);
 
-            if (celda.Flags.HasFlag(CellFlags.Inverse) ^ seleccionado)
+            if (((celda.Flags & CellFlags.Inverse) != 0) ^ seleccionado)
             {
                 (frente, fondo) = (fondo, frente);
             }
 
-            if (celda.Flags.HasFlag(CellFlags.Dim))
+            if ((celda.Flags & CellFlags.Dim) != 0)
             {
-                frente = Color.FromArgb(160, frente);
+                frente = TerminalPalette.Mezclar(fondo, frente, 160 / 255.0);
             }
 
             var desvanecido = esHistorial;
@@ -507,16 +556,15 @@ public sealed class TerminalControl : Control
 
             if (fondo != _palette.Background)
             {
-                using var brush = new SolidBrush(fondo);
-                g.FillRectangle(brush, rect);
+                g.FillRectangle(Pincel(fondo), rect);
             }
 
-            if (celda.Flags.HasFlag(CellFlags.Hidden))
+            if ((celda.Flags & CellFlags.Hidden) != 0)
             {
                 continue;
             }
 
-            var tinta = desvanecido ? Color.FromArgb(210, frente) : frente;
+            var tinta = desvanecido ? TerminalPalette.Mezclar(fondo, frente, 210 / 255.0) : frente;
             var fuente = FuenteCon(celda.Flags);
 
             DibujarTramo(g, linea, inicio, x, y, fuente, tinta);
@@ -524,15 +572,15 @@ public sealed class TerminalControl : Control
             // Subrayado y tachado se trazan sobre el tramo entero: con la fuente quedaban cortados en los espacios y en lo que se dibuja de a un carácter.
             if ((celda.Flags & (CellFlags.Underline | CellFlags.Strike)) != 0)
             {
-                using var trazo = new SolidBrush(tinta);
+                var trazo = Pincel(tinta);
                 var grosor = Math.Max(1, _cellHeight / 16);
 
-                if (celda.Flags.HasFlag(CellFlags.Underline))
+                if ((celda.Flags & CellFlags.Underline) != 0)
                 {
                     g.FillRectangle(trazo, rect.X, rect.Bottom - (2 * grosor), rect.Width, grosor);
                 }
 
-                if (celda.Flags.HasFlag(CellFlags.Strike))
+                if ((celda.Flags & CellFlags.Strike) != 0)
                 {
                     g.FillRectangle(trazo, rect.X, rect.Y + (_cellHeight / 2), rect.Width, grosor);
                 }
@@ -540,33 +588,46 @@ public sealed class TerminalControl : Control
         }
     }
 
-    /// <summary>
-    /// Dibuja un tramo con la misma presentación. Si es ASCII puro va de una vez; si no, carácter por
-    /// carácter en su columna: un glifo de la fuente de reemplazo tiene otro ancho y, dibujado como
-    /// cadena, corría todo lo que seguía y torcía los recuadros de mc y htop.
-    /// </summary>
-    private void DibujarTramo(Graphics g, TerminalCell[] linea, int desde, int hasta, int y, Font fuente, Color tinta)
+    /// <summary>Dibuja un tramo de igual presentación: lo que la fuente cubre va como una sola cadena y lo demás, cada carácter en su columna.</summary>
+    /// <param name="g">Superficie de dibujo.</param>
+    /// <param name="linea">Las celdas de la fila.</param>
+    /// <param name="desde">Primera columna del tramo.</param>
+    /// <param name="hasta">Columna siguiente a la última del tramo.</param>
+    /// <param name="y">Coordenada vertical de la fila.</param>
+    /// <param name="fuente">Fuente con el estilo del tramo.</param>
+    /// <param name="tinta">Color del texto.</param>
+    private void DibujarTramo(Graphics g, ReadOnlySpan<TerminalCell> linea, int desde, int hasta, int y, Font fuente, Color tinta)
     {
-        var simple = true;
-
-        for (var i = desde; i < hasta && simple; i++)
-        {
-            var c = linea[i];
-            simple = c.Extra is null && c.Char is >= ' ' and < '\x7f' && (c.Flags & (CellFlags.Wide | CellFlags.WideTail)) == 0;
-        }
-
         const TextFormatFlags formato = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
 
-        if (simple)
+        var largo = hasta - desde;
+        Span<char> cadena = largo <= 512 ? stackalloc char[largo] : new char[largo];
+        var hayCubiertos = false;
+        var hayAparte = false;
+
+        for (var i = 0; i < largo; i++)
         {
-            var texto = new StringBuilder(hasta - desde);
+            var c = linea[desde + i];
 
-            for (var i = desde; i < hasta; i++)
+            if (CubiertoPorLaFuente(c))
             {
-                texto.Append(linea[i].Char);
+                cadena[i] = c.Char;
+                hayCubiertos |= c.Char != ' ';
             }
+            else
+            {
+                cadena[i] = ' ';
+                hayAparte |= !EsVacia(c);
+            }
+        }
 
-            TextRenderer.DrawText(g, texto.ToString(), fuente, new Point(desde * _cellWidth, y), tinta, formato);
+        if (hayCubiertos)
+        {
+            TextRenderer.DrawText(g, cadena, fuente, new Point(desde * _cellWidth, y), tinta, formato);
+        }
+
+        if (!hayAparte)
+        {
             return;
         }
 
@@ -574,15 +635,15 @@ public sealed class TerminalControl : Control
         {
             var c = linea[i];
 
-            if (c.Flags.HasFlag(CellFlags.WideTail) || (c.Extra is null && c.Char is ' ' or '\0'))
+            if (CubiertoPorLaFuente(c) || EsVacia(c))
             {
                 continue;
             }
 
-            var ancho = c.Flags.HasFlag(CellFlags.Wide) ? 2 : 1;
+            var ancho = (c.Flags & CellFlags.Wide) != 0 ? 2 : 1;
             var celda = new Rectangle(i * _cellWidth, y, _cellWidth * ancho, _cellHeight);
 
-            if (c.Extra is null && DibujoDeCaja.Dibujar(g, c.Char, celda, tinta))
+            if (c.Extra is null && DibujoDeCaja.Dibujar(g, c.Char, celda, tinta, Pincel))
             {
                 continue;
             }
@@ -592,6 +653,18 @@ public sealed class TerminalControl : Control
                 formato | TextFormatFlags.HorizontalCenter | TextFormatFlags.Top);
         }
     }
+
+    /// <summary>Si la celda se puede dibujar dentro de una cadena sin correr las columnas que siguen: de U+0020 a U+017F, sin controles.</summary>
+    /// <param name="c">La celda.</param>
+    private static bool CubiertoPorLaFuente(TerminalCell c) =>
+        c.Extra is null
+        && c.Char is (>= ' ' and < '\x7f') or (>= '\u00a0' and <= '\u017f')
+        && (c.Flags & (CellFlags.Wide | CellFlags.WideTail)) == 0;
+
+    /// <summary>Si la celda no dibuja nada: un blanco, un nulo o la segunda mitad de un carácter ancho.</summary>
+    /// <param name="c">La celda.</param>
+    private static bool EsVacia(TerminalCell c) =>
+        (c.Flags & CellFlags.WideTail) != 0 || (c.Extra is null && c.Char is ' ' or '\0');
 
     private readonly Dictionary<FontStyle, Font> _variantes = [];
 
@@ -638,6 +711,9 @@ public sealed class TerminalControl : Control
         return new Rectangle(x * _cellWidth, y * _cellHeight, _cellWidth * ancho, _cellHeight);
     }
 
+    /// <summary>Dibuja el cursor con la forma pedida; nada si está oculto o se está mirando el historial.</summary>
+    /// <param name="g">Dónde dibujar.</param>
+    /// <param name="desplazado">Cuántas líneas se subió en el historial.</param>
     private void DrawCursor(Graphics g, int desplazado)
     {
         if (!_buffer.CursorVisible || desplazado > 0)
@@ -660,7 +736,7 @@ public sealed class TerminalControl : Control
             return;
         }
 
-        using var brush = new SolidBrush(_palette.Foreground);
+        var brush = Pincel(_palette.Foreground);
 
         switch (_emulator.FormaDeCursor)
         {
@@ -677,12 +753,12 @@ public sealed class TerminalControl : Control
 
         var bajo = _buffer.At(Math.Clamp(_buffer.CursorY, 0, _buffer.Rows - 1), Math.Clamp(_buffer.CursorX, 0, _buffer.Columns - 1));
 
-        if (bajo.Flags.HasFlag(CellFlags.Hidden) || bajo.Flags.HasFlag(CellFlags.WideTail))
+        if ((bajo.Flags & (CellFlags.Hidden | CellFlags.WideTail)) != 0)
         {
             return;
         }
 
-        if (bajo.Extra is null && DibujoDeCaja.Dibujar(g, bajo.Char, rect, _palette.Background))
+        if (bajo.Extra is null && DibujoDeCaja.Dibujar(g, bajo.Char, rect, _palette.Background, Pincel))
         {
             return;
         }
@@ -814,10 +890,11 @@ public sealed class TerminalControl : Control
         return AccionDeTeclado.AlServidor;
     }
 
+    /// <summary>Traduce la tecla a lo que espera el servidor y la manda; las que son de Windows siguen de largo.</summary>
+    /// <param name="e">La tecla y sus modificadoras.</param>
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        // Alt+F4 cierra la ventana, como en PuTTY: mandarla al servidor dejaba la aplicación sin cerrar.
-        if (e.KeyCode == Keys.F4 && e.Alt && !e.Control && !e.Shift)
+        if (!KeyboardMapper.DebeIrAlServidor(e.KeyCode, e.Control, e.Alt, e.Shift))
         {
             return;
         }
@@ -850,15 +927,11 @@ public sealed class TerminalControl : Control
     }
 
     /// <summary>Lo que escribiría la tecla con el diseño de teclado actual, sin Alt ni Ctrl.</summary>
+    /// <param name="tecla">La tecla apretada.</param>
+    /// <param name="shift">Si Shift está apretada.</param>
+    /// <returns>El texto, o null si la tecla no escribe nada.</returns>
     private static string? CaracterDeLaTecla(Keys tecla, bool shift)
     {
-        // El numérico con Alt arma los códigos Alt+0233 de Windows: no se toca.
-        if (tecla is Keys.Menu or Keys.ShiftKey or Keys.ControlKey or Keys.LMenu or Keys.RMenu
-            or (>= Keys.NumPad0 and <= Keys.Divide))
-        {
-            return null;
-        }
-
         var estado = new byte[256];
 
         if (shift)
@@ -960,8 +1033,25 @@ public sealed class TerminalControl : Control
     // Con la barra y el punto entre los separadores, /etc/nginx/nginx.conf se partiría al doble clic en vez de seleccionarse entero.
     private const string Separadores = " \t\"'`()[]{}<>,;|*!?$&^#\\";
 
+    /// <summary>Si el carácter forma parte de una palabra para el doble clic.</summary>
+    /// <param name="c">El carácter.</param>
+    /// <returns>False para los separadores y la celda vacía.</returns>
     internal static bool EsDePalabra(char c) => !Separadores.Contains(c) && c != '\0';
 
+    /// <summary>Si la celda de esa columna forma parte de una palabra; la segunda mitad de un ancho cuenta como su carácter.</summary>
+    /// <param name="linea">La línea.</param>
+    /// <param name="x">La columna.</param>
+    private static bool EsCeldaDePalabra(TerminalCell[] linea, int x)
+    {
+        var celda = (linea[x].Flags & CellFlags.WideTail) != 0 && x > 0 ? linea[x - 1] : linea[x];
+
+        return celda.Extra is not null || EsDePalabra(celda.Char);
+    }
+
+    /// <summary>Las columnas de la palabra que contiene una columna, para el doble clic.</summary>
+    /// <param name="linea">La línea.</param>
+    /// <param name="columna">La columna del clic.</param>
+    /// <returns>Primera y última columna; las dos iguales si ahí no hay palabra.</returns>
     internal static (int Inicio, int Fin) LimitesDePalabra(TerminalCell[] linea, int columna)
     {
         if (linea.Length == 0)
@@ -971,19 +1061,19 @@ public sealed class TerminalControl : Control
 
         var c = Math.Clamp(columna, 0, linea.Length - 1);
 
-        if (!EsDePalabra(linea[c].Char))
+        if (!EsCeldaDePalabra(linea, c))
         {
             return (c, c);
         }
 
         var inicio = c;
-        while (inicio > 0 && EsDePalabra(linea[inicio - 1].Char))
+        while (inicio > 0 && EsCeldaDePalabra(linea, inicio - 1))
         {
             inicio--;
         }
 
         var fin = c;
-        while (fin < linea.Length - 1 && EsDePalabra(linea[fin + 1].Char))
+        while (fin < linea.Length - 1 && EsCeldaDePalabra(linea, fin + 1))
         {
             fin++;
         }
@@ -1022,6 +1112,8 @@ public sealed class TerminalControl : Control
         return _clicsSeguidos;
     }
 
+    /// <summary>Empieza a arrastrar la barra, reporta el clic a la aplicación que pidió el mouse o empieza una selección.</summary>
+    /// <param name="e">El botón y dónde.</param>
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
@@ -1059,7 +1151,12 @@ public sealed class TerminalControl : Control
             if (!shift && BotonDe(e.Button) is { } boton)
             {
                 LimpiarSeleccion();
-                _botonReportado = boton;
+
+                if (!_botonesReportados.Contains(boton))
+                {
+                    _botonesReportados.Add(boton);
+                }
+
                 ReportarMouse(EventoDeMouse.Presion, boton, e.Location);
                 return;
             }
@@ -1104,8 +1201,8 @@ public sealed class TerminalControl : Control
         }
     }
 
-    private BotonDeMouse? _botonReportado;
-    private int _ruedaAcumulada;
+    private readonly List<BotonDeMouse> _botonesReportados = [];
+    private readonly AcumuladorDeRueda _rueda = new();
     private Point _ultimaCeldaReportada = new(-1, -1);
 
     /// <summary>La aplicación pidió el mouse y se está viendo la pantalla en vivo, no el historial.</summary>
@@ -1179,6 +1276,8 @@ public sealed class TerminalControl : Control
         }
     }
 
+    /// <summary>Mueve la barra o la selección en curso, o reporta el movimiento a la aplicación que lo pidió.</summary>
+    /// <param name="e">Dónde está el mouse.</param>
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
@@ -1193,12 +1292,13 @@ public sealed class TerminalControl : Control
             return;
         }
 
-        if (ReportaMouse && (_botonReportado is not null || e.Button == MouseButtons.None))
+        if (ReportaMouse && (_botonesReportados.Count > 0 || e.Button == MouseButtons.None))
         {
             // Sólo al cambiar de celda: el movimiento en píxeles inundaba el canal.
             if (CeldaDePantalla(e.Location) != _ultimaCeldaReportada)
             {
-                ReportarMouse(EventoDeMouse.Movimiento, _botonReportado ?? BotonDeMouse.Ninguno, e.Location);
+                var arrastrado = _botonesReportados.Count > 0 ? _botonesReportados[0] : BotonDeMouse.Ninguno;
+                ReportarMouse(EventoDeMouse.Movimiento, arrastrado, e.Location);
             }
 
             return;
@@ -1225,6 +1325,8 @@ public sealed class TerminalControl : Control
         }
     }
 
+    /// <summary>Termina el arrastre de la barra o la selección, o reporta el suelte a la aplicación.</summary>
+    /// <param name="e">El botón y dónde.</param>
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
@@ -1236,13 +1338,11 @@ public sealed class TerminalControl : Control
             return;
         }
 
-        if (_botonReportado is { } reportado && BotonDe(e.Button) == reportado)
+        if (BotonDe(e.Button) is { } suelto && _botonesReportados.Remove(suelto))
         {
-            _botonReportado = null;
-
             if (ReportaMouse)
             {
-                ReportarMouse(EventoDeMouse.Suelte, reportado, e.Location);
+                ReportarMouse(EventoDeMouse.Suelte, suelto, e.Location);
             }
 
             return;
@@ -1254,6 +1354,7 @@ public sealed class TerminalControl : Control
         }
     }
 
+    /// <summary>Cierra la selección en curso y la copia; un clic sin arrastre la descarta.</summary>
     internal void TerminarSeleccion()
     {
         if (_selectionStart is not { } a || _selectionEnd is not { } b)
@@ -1270,31 +1371,73 @@ public sealed class TerminalControl : Control
         CopySelection();
     }
 
+    /// <summary>Informa el suelte de los botones que la aplicación cree apretados cuando el suelte real no va a llegar.</summary>
+    /// <param name="todos">Soltarlos todos; si no, sólo los que ya no están apretados.</param>
+    private void SoltarBotonesReportados(bool todos)
+    {
+        var apretados = MouseButtons;
+
+        foreach (var boton in _botonesReportados.ToArray())
+        {
+            var fisico = boton switch
+            {
+                BotonDeMouse.Izquierdo => MouseButtons.Left,
+                BotonDeMouse.Medio => MouseButtons.Middle,
+                BotonDeMouse.Derecho => MouseButtons.Right,
+                _ => MouseButtons.None,
+            };
+
+            if (!todos && (apretados & fisico) != 0)
+            {
+                continue;
+            }
+
+            _botonesReportados.Remove(boton);
+
+            if (ReportaMouse)
+            {
+                ReportarMouse(EventoDeMouse.Suelte, boton, PointToClient(MousePosition));
+            }
+        }
+    }
+
+    /// <summary>Si se perdió la captura, suelta los botones que se le habían reportado a la aplicación.</summary>
+    /// <param name="e">El evento.</param>
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+
+        if (!Capture)
+        {
+            SoltarBotonesReportados(todos: false);
+        }
+    }
+
+    /// <summary>La rueda va a la aplicación si pidió el mouse o está en pantalla alternativa; si no, desplaza el historial.</summary>
+    /// <param name="e">El giro.</param>
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
 
+        var giro = _rueda.Sumar(e.Delta);
+
+        if (giro == 0)
+        {
+            return;
+        }
+
+        var arriba = giro > 0;
+        var muescas = Math.Abs(giro);
+
         if (ModifierKeys.HasFlag(Keys.Control))
         {
-            if (Zoom(e.Delta > 0 ? 1f : -1f))
+            if (Zoom(arriba ? muescas : -muescas))
             {
                 CambioElZoom?.Invoke(this, TamanoDeLetra);
             }
 
             return;
         }
-
-        // Los touchpad de precisión mandan fracciones de muesca: se acumulan para no desplazar una muesca entera por cada una.
-        _ruedaAcumulada += e.Delta;
-        var muescas = Math.Abs(_ruedaAcumulada) / 120;
-
-        if (muescas == 0)
-        {
-            return;
-        }
-
-        var arriba = _ruedaAcumulada > 0;
-        _ruedaAcumulada %= 120;
 
         if (!ModifierKeys.HasFlag(Keys.Shift))
         {
@@ -1538,10 +1681,13 @@ public sealed class TerminalControl : Control
 
     public int CoincidenciaActual => _busqueda.Posicion;
 
+    /// <summary>Busca un texto en la pantalla principal y su historial, resalta las coincidencias y muestra la última.</summary>
+    /// <param name="texto">Lo buscado; vacío limpia la búsqueda.</param>
     public void Buscar(string texto)
     {
         _textoBuscado = texto;
-        _busqueda.Establecer(BuscadorDeTerminal.Buscar(_buffer, texto));
+        _lineasArchivadasAlBuscar = _emulator.Principal.LineasArchivadas;
+        _busqueda.Establecer(BuscadorDeTerminal.Buscar(_emulator.Principal, texto));
         IndexarCoincidencias();
 
         if (_busqueda.Actual is { } actual)
@@ -1606,14 +1752,17 @@ public sealed class TerminalControl : Control
         }
     }
 
+    /// <summary>Desplaza la vista hasta que la coincidencia quede a la vista.</summary>
+    /// <param name="coincidencia">La coincidencia elegida.</param>
     private void DesplazarACoincidencia(TerminalCoincidencia coincidencia)
     {
         if (coincidencia.LineaHistorial is { } linea)
         {
             var scrollback = _buffer.Scrollback;
             var indice = -1;
+            var hasta = Math.Min(scrollback.Count, _lineasArchivadasAlBuscar - _buffer.PrimeraLineaViva);
 
-            for (var i = 0; i < scrollback.Count; i++)
+            for (var i = 0; i < hasta; i++)
             {
                 if (ReferenceEquals(scrollback[i], linea))
                 {
@@ -1635,48 +1784,35 @@ public sealed class TerminalControl : Control
         }
     }
 
+    /// <summary>El historial y la pantalla principal como texto, para guardarlo; la pantalla alternativa queda afuera.</summary>
     public string TextoCompleto
     {
         get
         {
+            var principal = _emulator.Principal;
             var sb = new StringBuilder();
 
-            foreach (var linea in _buffer.Scrollback)
+            foreach (var linea in principal.Scrollback)
             {
-                sb.AppendLine(SinCola(linea));
+                sb.AppendLine(TerminalBuffer.Texto(linea).TrimEnd(' '));
             }
 
-            for (var fila = 0; fila < _buffer.Rows; fila++)
+            foreach (var linea in LineasEnPantalla)
             {
-                sb.AppendLine(_buffer.LineText(fila).TrimEnd());
+                sb.AppendLine(linea);
             }
 
             return sb.ToString().TrimEnd() + Environment.NewLine;
         }
     }
 
-    private static string SinCola(TerminalCell[] linea)
-    {
-        var sb = new StringBuilder(linea.Length);
+    /// <summary>Cuántas líneas guarda el historial de la pantalla principal.</summary>
+    public int LineasDeHistorial => _emulator.Principal.Scrollback.Count;
 
-        foreach (var celda in linea)
-        {
-            celda.AppendTo(sb);
-        }
-
-        while (sb.Length > 0 && sb[^1] == ' ')
-        {
-            sb.Length--;
-        }
-
-        return sb.ToString();
-    }
-
-    public int LineasDeHistorial => _buffer.Scrollback.Count;
-
+    /// <summary>Descarta el historial de la pantalla principal; lo que está en pantalla no se toca.</summary>
     public void BorrarHistorial()
     {
-        _buffer.ClearScrollback();
+        _emulator.Principal.ClearScrollback();
         _scrollOffset = 0;
         LimpiarSeleccion();
         Invalidate();
@@ -1690,6 +1826,9 @@ public sealed class TerminalControl : Control
         Invalidate();
     }
 
+    /// <summary>El texto de un rango de la selección, una línea por fila y sin los espacios del final.</summary>
+    /// <param name="rango">Inicio y fin, en columna y número de línea.</param>
+    /// <returns>El texto con saltos de línea.</returns>
     private string ArmarTexto((Point Inicio, Point Fin) rango)
     {
         var (inicio, fin) = rango;
@@ -1711,16 +1850,17 @@ public sealed class TerminalControl : Control
                 continue;
             }
 
-            var (desde, hasta) = (Math.Max(0, tramo.Desde), tramo.Hasta);
+            var desde = Math.Max(0, tramo.Desde);
+            var hasta = Math.Min(tramo.Hasta, linea.Length - 1);
 
-            for (var x = desde; x <= hasta && x < linea.Length; x++)
+            if (desde < linea.Length && (linea[desde].Flags & CellFlags.WideTail) != 0 && desde > 0)
             {
-                linea[x].AppendTo(sb);
+                desde--;
             }
 
-            while (sb.Length > 0 && sb[^1] == ' ')
+            if (desde <= hasta)
             {
-                sb.Length--;
+                sb.Append(TerminalBuffer.Texto(linea.AsSpan(desde, hasta - desde + 1)).TrimEnd(' '));
             }
 
             if (numero < fin.Y)

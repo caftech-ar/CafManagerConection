@@ -118,6 +118,29 @@ public class XtermTests
         Assert.Equal(TerminalCell.DefaultColor, buf.At(0, 0).Foreground);
     }
 
+    /// <summary>CAN corta también una cadena OSC sin aplicarla, y SUB una DCS.</summary>
+    [Fact]
+    public void CAN_y_SUB_cortan_las_cadenas()
+    {
+        var (emu, buf, _) = Nuevo();
+
+        W(emu, "\u001b]0;titulo\u0018A\u001bPdatos\u001aB");
+
+        Assert.Equal("AB", buf.LineText(0));
+        Assert.Null(emu.Title);
+    }
+
+    /// <summary>ESC seguido de CAN dentro de una cadena no deja al parser esperando una secuencia.</summary>
+    [Fact]
+    public void ESC_y_CAN_dentro_de_una_cadena_no_se_comen_lo_que_sigue()
+    {
+        var (emu, buf, _) = Nuevo();
+
+        W(emu, "\u001bPdatos\u001b\u0018XY");
+
+        Assert.Equal("XY", buf.LineText(0));
+    }
+
     [Fact]
     public void El_borrado_usa_el_fondo_actual()
     {
@@ -180,7 +203,7 @@ public class XtermTests
 
         W(emu, "\u001b[3g\u001b[5G\u001bH\r\tX");
 
-        Assert.Equal(4, buf.CursorX - 1);
+        Assert.Equal("    X", buf.LineText(0));
     }
 
     [Fact]
@@ -211,6 +234,19 @@ public class XtermTests
         W(emu, "\u001b[31m\u001b7\u001b[0m\u001b8X");
 
         Assert.Equal(1, buf.At(0, 0).Foreground);
+    }
+
+    /// <summary>DECRC sin un DECSC previo repone los atributos por omisión, como xterm.</summary>
+    [Fact]
+    public void DECRC_sin_guardado_repone_los_atributos()
+    {
+        var (emu, buf, _) = Nuevo();
+
+        W(emu, "\u001b[5;5H\u001b[31;1m\u001b(0\u001b8q");
+
+        Assert.Equal('q', buf.At(0, 0).Char);
+        Assert.Equal(TerminalCell.DefaultColor, buf.At(0, 0).Foreground);
+        Assert.Equal(CellFlags.None, buf.At(0, 0).Flags);
     }
 
     [Fact]
@@ -306,6 +342,18 @@ public class XtermTests
         Assert.Equal("e\u0301x", buf.LineText(0));
     }
 
+    /// <summary>Las marcas que pasan del tope por celda se descartan y no corren el cursor.</summary>
+    [Fact]
+    public void Las_marcas_combinantes_tienen_tope_por_celda()
+    {
+        var (emu, buf, _) = Nuevo();
+
+        W(emu, "e" + new string('\u0301', 40) + "x");
+
+        Assert.Equal("e" + new string('\u0301', TerminalBuffer.MaximoDeMarcasPorCelda) + "x", buf.LineText(0));
+        Assert.Equal(2, buf.CursorX);
+    }
+
     [Fact]
     public void Un_ancho_que_no_entra_salta_entero()
     {
@@ -364,16 +412,20 @@ public class XtermTests
     }
 
     [Theory]
-    [InlineData("\u001b[2 q", FormaDeCursor.Bloque)]
-    [InlineData("\u001b[4 q", FormaDeCursor.Subrayado)]
-    [InlineData("\u001b[6 q", FormaDeCursor.Barra)]
-    public void DECSCUSR_cambia_la_forma_del_cursor(string secuencia, FormaDeCursor forma)
+    [InlineData("\u001b[1 q", FormaDeCursor.Bloque, true)]
+    [InlineData("\u001b[2 q", FormaDeCursor.Bloque, false)]
+    [InlineData("\u001b[3 q", FormaDeCursor.Subrayado, true)]
+    [InlineData("\u001b[4 q", FormaDeCursor.Subrayado, false)]
+    [InlineData("\u001b[5 q", FormaDeCursor.Barra, true)]
+    [InlineData("\u001b[6 q", FormaDeCursor.Barra, false)]
+    public void DECSCUSR_cambia_la_forma_del_cursor(string secuencia, FormaDeCursor forma, bool parpadea)
     {
         var (emu, buf, _) = Nuevo();
 
         W(emu, secuencia);
 
         Assert.Equal(forma, emu.FormaDeCursor);
+        Assert.Equal(parpadea, emu.CursorParpadea);
         Assert.Equal(string.Empty, buf.LineText(0));
     }
 
@@ -418,10 +470,186 @@ public class XtermTests
         Assert.Equal("a", buf.LineText(0));
         Assert.Equal("b", buf.LineText(1));
     }
+
+    /// <summary>DECRQM contesta 1 si el modo está activo, 2 si está apagado y 0 si no lo conoce.</summary>
+    [Fact]
+    public void DECRQM_informa_el_estado_de_cada_modo()
+    {
+        var (emu, _, respuestas) = Nuevo();
+
+        W(emu, "\u001b[?25$p\u001b[?25l\u001b[?25$p\u001b[?9999$p");
+
+        Assert.Equal(["\u001b[?25;1$y", "\u001b[?25;2$y", "\u001b[?9999;0$y"], respuestas);
+    }
+
+    /// <summary>DECSTR repone modos y atributos y deja el texto que había en pantalla.</summary>
+    [Fact]
+    public void DECSTR_repone_modos_y_atributos_sin_borrar()
+    {
+        var (emu, buf, _) = Nuevo(10, 3);
+
+        W(emu, "abc\u001b[?7l\u001b[?25l\u001b[4h\u001b[31;1m\u001b[!p\r\nX");
+
+        Assert.Equal("abc", buf.LineText(0));
+        Assert.True(buf.AutoWrap);
+        Assert.True(buf.CursorVisible);
+        Assert.False(buf.InsertMode);
+        Assert.Equal(TerminalCell.DefaultColor, buf.At(1, 0).Foreground);
+        Assert.Equal(CellFlags.None, buf.At(1, 0).Flags);
+    }
+
+    /// <summary>XTWINOPS 18 contesta el tamaño del área de texto en filas y columnas.</summary>
+    [Fact]
+    public void XTWINOPS_18_informa_filas_y_columnas()
+    {
+        var (emu, _, respuestas) = Nuevo(100, 30);
+
+        W(emu, "\u001b[18t");
+
+        Assert.Equal(["\u001b[8;30;100t"], respuestas);
+    }
+
+    /// <summary>CSI ?6n contesta la posición del cursor con el signo de pregunta.</summary>
+    [Fact]
+    public void DECXCPR_informa_la_posicion_del_cursor()
+    {
+        var (emu, _, respuestas) = Nuevo();
+
+        W(emu, "\u001b[3;5H\u001b[?6n");
+
+        Assert.Equal(["\u001b[?3;5R"], respuestas);
+    }
+
+    /// <summary>Los modos 47 y 1047 entran y salen de la pantalla alternativa sin tocar la principal.</summary>
+    [Theory]
+    [InlineData(47)]
+    [InlineData(1047)]
+    public void Los_modos_47_y_1047_usan_la_pantalla_alternativa(int modo)
+    {
+        var (emu, _, _) = Nuevo(10, 3);
+
+        W(emu, $"abc\u001b[?{modo}hxyz");
+
+        Assert.True(emu.EnPantallaAlternativa);
+        Assert.Equal("   xyz", emu.Buffer.LineText(0));
+
+        W(emu, $"\u001b[?{modo}l");
+
+        Assert.False(emu.EnPantallaAlternativa);
+        Assert.Equal("abc", emu.Buffer.LineText(0));
+    }
+
+    /// <summary>Pedir 1047 estando ya en la alternativa la limpia; 47 la deja como está.</summary>
+    [Theory]
+    [InlineData(47, "x")]
+    [InlineData(1047, "")]
+    public void Repetir_la_entrada_a_la_alternativa(int modo, string queda)
+    {
+        var (emu, _, _) = Nuevo(10, 3);
+
+        W(emu, $"\u001b[?{modo}hx\u001b[?{modo}h");
+
+        Assert.Equal(queda, emu.Buffer.LineText(0));
+    }
+
+    /// <summary>El modo 1048 guarda el cursor al activarse y lo repone al apagarse.</summary>
+    [Fact]
+    public void El_modo_1048_guarda_y_repone_el_cursor()
+    {
+        var (emu, buf, _) = Nuevo();
+
+        W(emu, "\u001b[3;5H\u001b[?1048h\u001b[1;1H\u001b[?1048l");
+
+        Assert.Equal((4, 2), (buf.CursorX, buf.CursorY));
+    }
+
+    /// <summary>Los C1 de 8 bits valen igual que su forma con ESC: CSI posiciona y OSC pone el título.</summary>
+    [Fact]
+    public void Los_C1_de_8_bits_actuan_como_su_forma_con_ESC()
+    {
+        var (emu, buf, _) = Nuevo();
+
+        W(emu, "\u009b3;5HX\u009d0;titulo\u009c");
+
+        Assert.Equal('X', buf.At(2, 4).Char);
+        Assert.Equal("titulo", emu.Title);
+    }
+
+    /// <summary>Un ESC dentro de un DCS corta la cadena y lo que sigue se interpreta como secuencia nueva.</summary>
+    [Fact]
+    public void Un_ESC_dentro_de_un_DCS_empieza_otra_secuencia()
+    {
+        var (emu, buf, _) = Nuevo();
+
+        W(emu, "\u001bPdatos\u001b[31mX");
+
+        Assert.Equal("X", buf.LineText(0));
+        Assert.Equal(1, buf.At(0, 0).Foreground);
+    }
+
+    /// <summary>ICH que empuja un carácter ancho contra el borde lo borra entero en vez de dejar media celda.</summary>
+    [Fact]
+    public void ICH_no_deja_medio_caracter_ancho_en_el_borde()
+    {
+        var (emu, buf, _) = Nuevo(5, 2);
+
+        W(emu, "ab漢\r\u001b[C\u001b[2@");
+
+        Assert.Equal("a  b", buf.LineText(0));
+        Assert.Equal(CellFlags.None, buf.At(0, 4).Flags & (CellFlags.Wide | CellFlags.WideTail));
+    }
+
+    /// <summary>DCH sobre la cola de un carácter ancho borra las dos mitades y corre lo que sigue.</summary>
+    [Fact]
+    public void DCH_sobre_la_cola_de_un_ancho_borra_las_dos_mitades()
+    {
+        var (emu, buf, _) = Nuevo(5, 2);
+
+        W(emu, "a漢b\r\u001b[2C\u001b[P");
+
+        Assert.Equal("a b", buf.LineText(0));
+        Assert.All(
+            Enumerable.Range(0, 5),
+            x => Assert.Equal(CellFlags.None, buf.At(0, x).Flags & (CellFlags.Wide | CellFlags.WideTail)));
+    }
+
+    /// <summary>ECH que alcanza cualquiera de las dos mitades de un carácter ancho lo borra entero.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ECH_sobre_medio_ancho_borra_el_caracter_entero(int columna)
+    {
+        var (emu, buf, _) = Nuevo(5, 2);
+
+        W(emu, $"a漢b\r\u001b[{columna}C\u001b[X");
+
+        Assert.Equal("a  b", buf.LineText(0));
+    }
 }
 
 public class ReporteDeMouseTests
 {
+    /// <summary>Un touchpad junta fracciones hasta completar la muesca y deja el resto para después.</summary>
+    [Fact]
+    public void La_rueda_junta_fracciones_hasta_completar_una_muesca()
+    {
+        var rueda = new AcumuladorDeRueda();
+
+        Assert.Equal([0, 0, 1, 2], new[] { 40, 40, 40, 250 }.Select(rueda.Sumar));
+    }
+
+    /// <summary>Girar al revés descarta lo que había quedado a medias.</summary>
+    [Fact]
+    public void Girar_al_reves_descarta_el_resto()
+    {
+        var rueda = new AcumuladorDeRueda();
+
+        rueda.Sumar(100);
+
+        Assert.Equal(0, rueda.Sumar(-60));
+        Assert.Equal(-1, rueda.Sumar(-60));
+    }
+
     private static string? Armar(
         ModoDeMouse modo, CodificacionDeMouse cod, EventoDeMouse ev, BotonDeMouse b, int x, int y,
         bool shift = false, bool alt = false, bool control = false)

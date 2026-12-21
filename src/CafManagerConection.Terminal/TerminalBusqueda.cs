@@ -15,6 +15,10 @@ public readonly record struct TerminalCoincidencia(
 
 public static class BuscadorDeTerminal
 {
+    /// <summary>Busca un texto en el historial y en la pantalla del búfer.</summary>
+    /// <param name="buffer">El búfer donde buscar.</param>
+    /// <param name="texto">Lo buscado; vacío no encuentra nada.</param>
+    /// <returns>Las coincidencias, del historial más viejo a la última fila, con su columna en celdas.</returns>
     public static IReadOnlyList<TerminalCoincidencia> Buscar(TerminalBuffer buffer, string texto)
     {
         var resultado = new List<TerminalCoincidencia>();
@@ -37,30 +41,41 @@ public static class BuscadorDeTerminal
         return resultado;
     }
 
+    /// <summary>Agrega las coincidencias de una línea del historial.</summary>
+    /// <param name="linea">La línea.</param>
+    /// <param name="texto">Lo que se busca, sin distinguir mayúsculas.</param>
+    /// <param name="resultado">Donde se agregan.</param>
     private static void BuscarEnLineaDeHistorial(
         TerminalCell[] linea, string texto, List<TerminalCoincidencia> resultado)
     {
-        var cadena = ATexto(linea);
-        var desde = 0;
-
-        while (true)
+        foreach (var (columna, longitud) in EnColumnas(linea, texto))
         {
-            var indice = cadena.IndexOf(texto, desde, StringComparison.OrdinalIgnoreCase);
-
-            if (indice < 0)
-            {
-                break;
-            }
-
-            resultado.Add(TerminalCoincidencia.EnHistorial(linea, indice, texto.Length));
-            desde = indice + texto.Length;
+            resultado.Add(TerminalCoincidencia.EnHistorial(linea, columna, longitud));
         }
     }
 
+    /// <summary>Agrega las coincidencias de una fila de la pantalla.</summary>
+    /// <param name="buffer">El búfer.</param>
+    /// <param name="fila">La fila de la pantalla.</param>
+    /// <param name="texto">Lo que se busca, sin distinguir mayúsculas.</param>
+    /// <param name="resultado">Donde se agregan.</param>
     private static void BuscarEnFilaDePantalla(
         TerminalBuffer buffer, int fila, string texto, List<TerminalCoincidencia> resultado)
     {
-        var cadena = buffer.LineText(fila);
+        foreach (var (columna, longitud) in EnColumnas(buffer.FilaDePantalla(fila), texto))
+        {
+            resultado.Add(TerminalCoincidencia.EnPantalla(fila, columna, longitud));
+        }
+    }
+
+    /// <summary>Dónde aparece un texto en una fila, medido en columnas: un carácter ancho ocupa dos y un acento combinado, ninguna.</summary>
+    /// <param name="celdas">Las celdas de la fila.</param>
+    /// <param name="texto">Lo que se busca, sin distinguir mayúsculas.</param>
+    /// <returns>Columna de inicio y cantidad de columnas de cada aparición.</returns>
+    private static List<(int Columna, int Longitud)> EnColumnas(ReadOnlySpan<TerminalCell> celdas, string texto)
+    {
+        var (cadena, columnas) = TerminalBuffer.TextoConColumnas(celdas);
+        var resultado = new List<(int, int)>();
         var desde = 0;
 
         while (true)
@@ -69,24 +84,15 @@ public static class BuscadorDeTerminal
 
             if (indice < 0)
             {
-                break;
+                return resultado;
             }
 
-            resultado.Add(TerminalCoincidencia.EnPantalla(fila, indice, texto.Length));
+            var ultima = columnas[indice + texto.Length - 1];
+            var fin = ultima + ((celdas[ultima].Flags & CellFlags.Wide) != 0 ? 2 : 1);
+
+            resultado.Add((columnas[indice], fin - columnas[indice]));
             desde = indice + texto.Length;
         }
-    }
-
-    private static string ATexto(TerminalCell[] linea)
-    {
-        var sb = new System.Text.StringBuilder(linea.Length);
-
-        foreach (var celda in linea)
-        {
-            sb.Append(celda.Char);
-        }
-
-        return sb.ToString();
     }
 }
 

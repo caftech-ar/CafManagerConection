@@ -32,7 +32,13 @@ internal static class DibujoDeCaja
     };
 
     /// <summary>Si el carácter es de recuadro o bloque, lo dibuja y devuelve <c>true</c>.</summary>
-    public static bool Dibujar(Graphics g, char c, Rectangle r, Color tinta)
+    /// <param name="g">Superficie de dibujo.</param>
+    /// <param name="c">El carácter.</param>
+    /// <param name="r">Celda que ocupa.</param>
+    /// <param name="tinta">Color del trazo.</param>
+    /// <param name="pincel">Da el pincel de cada color; el que llama lo conserva y lo libera.</param>
+    /// <returns>Si el carácter era de recuadro o bloque y se dibujó.</returns>
+    public static bool Dibujar(Graphics g, char c, Rectangle r, Color tinta, Func<Color, Brush> pincel)
     {
         if (c is < '\u2500' or > '\u259F')
         {
@@ -41,74 +47,112 @@ internal static class DibujoDeCaja
 
         if (Lineas.TryGetValue(c, out var lados))
         {
-            DibujarLineas(g, r, lados, tinta);
+            DibujarLineas(g, r, lados, pincel(tinta));
             return true;
         }
 
-        return DibujarBloque(g, c, r, tinta);
+        return DibujarBloque(g, c, r, tinta, pincel);
     }
 
-    private static void DibujarLineas(Graphics g, Rectangle r, (byte Arriba, byte Derecha, byte Abajo, byte Izquierda) l, Color tinta)
+    /// <summary>Dibuja los cuatro tramos de un carácter de recuadro; donde hay trazo doble, cada línea paralela termina contra la línea perpendicular que le toca.</summary>
+    /// <param name="g">Superficie de dibujo.</param>
+    /// <param name="r">Celda que ocupa el carácter.</param>
+    /// <param name="l">Trazo de cada lado: 0 nada, 1 fino, 2 grueso, 3 doble.</param>
+    /// <param name="brush">Pincel del trazo.</param>
+    private static void DibujarLineas(Graphics g, Rectangle r, (byte Arriba, byte Derecha, byte Abajo, byte Izquierda) l, Brush brush)
     {
         var fino = Math.Max(1, r.Height / 16);
         var grueso = Math.Max(fino + 1, r.Height / 8);
-        var separacion = Math.Max(fino + 1, r.Width / 4);
+        var mitad = Math.Max(fino + 1, r.Width / 4) / 2;
 
         var cx = r.X + ((r.Width - fino) / 2);
         var cy = r.Y + ((r.Height - fino) / 2);
 
-        using var brush = new SolidBrush(tinta);
+        var arribaDoble = l.Arriba == 3;
+        var abajoDoble = l.Abajo == 3;
+        var izquierdaDoble = l.Izquierda == 3;
+        var derechaDoble = l.Derecha == 3;
+
         var antes = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.None;
 
-        // Horizontales: van de borde a centro (o de centro a borde) y se pisan en el medio.
-        Horizontal(l.Izquierda, r.X, cx + fino);
-        Horizontal(l.Derecha, cx, r.Right);
-        Vertical(l.Arriba, r.Y, cy + fino);
-        Vertical(l.Abajo, cy, r.Bottom);
+        Horizontal(l.Izquierda, -1);
+        Horizontal(l.Derecha, 1);
+        Vertical(l.Arriba, -1);
+        Vertical(l.Abajo, 1);
 
         g.SmoothingMode = antes;
 
-        void Horizontal(byte trazo, int x0, int x1)
+        int Encuentro(int centro, int sentido, bool dobleDeSuLado, bool dobleDelOtroLado) =>
+            dobleDeSuLado ? centro + (sentido * mitad)
+            : dobleDelOtroLado ? centro - (sentido * mitad)
+            : centro;
+
+        void Horizontal(byte trazo, int sentido)
         {
+            void Linea(int y, int alto, int encuentro)
+            {
+                var (x0, x1) = sentido > 0 ? (encuentro, r.Right) : (r.X, encuentro + fino);
+                g.FillRectangle(brush, x0, y, x1 - x0, alto);
+            }
+
+            var ambos = arribaDoble && abajoDoble;
+            var alguno = arribaDoble || abajoDoble;
+
             switch (trazo)
             {
                 case 1:
-                    g.FillRectangle(brush, x0, cy, x1 - x0, fino);
+                    Linea(cy, fino, Encuentro(cx, sentido, ambos, alguno));
                     break;
 
                 case 2:
-                    g.FillRectangle(brush, x0, cy - ((grueso - fino) / 2), x1 - x0, grueso);
+                    Linea(cy - ((grueso - fino) / 2), grueso, Encuentro(cx, sentido, ambos, alguno));
                     break;
 
                 case 3:
-                    g.FillRectangle(brush, x0, cy - (separacion / 2), x1 - x0, fino);
-                    g.FillRectangle(brush, x0, cy + (separacion / 2), x1 - x0, fino);
+                    Linea(cy - mitad, fino, Encuentro(cx, sentido, arribaDoble, abajoDoble));
+                    Linea(cy + mitad, fino, Encuentro(cx, sentido, abajoDoble, arribaDoble));
                     break;
             }
         }
 
-        void Vertical(byte trazo, int y0, int y1)
+        void Vertical(byte trazo, int sentido)
         {
+            void Linea(int x, int ancho, int encuentro)
+            {
+                var (y0, y1) = sentido > 0 ? (encuentro, r.Bottom) : (r.Y, encuentro + fino);
+                g.FillRectangle(brush, x, y0, ancho, y1 - y0);
+            }
+
+            var ambos = izquierdaDoble && derechaDoble;
+            var alguno = izquierdaDoble || derechaDoble;
+
             switch (trazo)
             {
                 case 1:
-                    g.FillRectangle(brush, cx, y0, fino, y1 - y0);
+                    Linea(cx, fino, Encuentro(cy, sentido, ambos, alguno));
                     break;
 
                 case 2:
-                    g.FillRectangle(brush, cx - ((grueso - fino) / 2), y0, grueso, y1 - y0);
+                    Linea(cx - ((grueso - fino) / 2), grueso, Encuentro(cy, sentido, ambos, alguno));
                     break;
 
                 case 3:
-                    g.FillRectangle(brush, cx - (separacion / 2), y0, fino, y1 - y0);
-                    g.FillRectangle(brush, cx + (separacion / 2), y0, fino, y1 - y0);
+                    Linea(cx - mitad, fino, Encuentro(cy, sentido, izquierdaDoble, derechaDoble));
+                    Linea(cx + mitad, fino, Encuentro(cy, sentido, derechaDoble, izquierdaDoble));
                     break;
             }
         }
     }
 
-    private static bool DibujarBloque(Graphics g, char c, Rectangle r, Color tinta)
+    /// <summary>Si el carácter es un bloque o una sombra, lo dibuja y devuelve <c>true</c>.</summary>
+    /// <param name="g">Superficie de dibujo.</param>
+    /// <param name="c">El carácter.</param>
+    /// <param name="r">Celda que ocupa.</param>
+    /// <param name="tinta">Color del relleno; las sombras lo usan con transparencia.</param>
+    /// <param name="pincel">Da el pincel de cada color.</param>
+    /// <returns>Si se dibujó.</returns>
+    private static bool DibujarBloque(Graphics g, char c, Rectangle r, Color tinta, Func<Color, Brush> pincel)
     {
         Rectangle? area = c switch
         {
@@ -125,8 +169,7 @@ internal static class DibujoDeCaja
 
         if (area is { } a)
         {
-            using var brush = new SolidBrush(tinta);
-            g.FillRectangle(brush, a);
+            g.FillRectangle(pincel(tinta), a);
             return true;
         }
 
@@ -143,10 +186,7 @@ internal static class DibujoDeCaja
             return false;
         }
 
-        using (var sombra = new SolidBrush(Color.FromArgb(alfa, tinta)))
-        {
-            g.FillRectangle(sombra, r);
-        }
+        g.FillRectangle(pincel(Color.FromArgb(alfa, tinta)), r);
 
         return true;
 

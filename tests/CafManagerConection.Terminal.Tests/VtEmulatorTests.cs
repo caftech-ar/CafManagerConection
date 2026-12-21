@@ -80,6 +80,36 @@ public class VtEmulatorTests
         Assert.Equal("ó", Linea(buf, 0));
     }
 
+    /// <summary>Un byte que abre una secuencia y queda colgado al final de un bloque no hace fallar el bloque lleno que sigue.</summary>
+    [Fact]
+    public void Un_byte_suelto_antes_de_un_bloque_lleno_no_revienta()
+    {
+        var (emu, buf) = Nuevo(200, 60);
+        var primero = Enumerable.Repeat((byte)'a', 4095).Append((byte)0xF3).ToArray();
+        var segundo = Enumerable.Repeat((byte)'a', 4096).ToArray();
+
+        emu.Write(primero);
+        emu.Write(segundo);
+
+        Assert.Contains('\uFFFD', Enumerable.Range(0, buf.Rows).Select(f => Linea(buf, f)).SelectMany(l => l));
+    }
+
+    /// <summary>Un carácter de cuatro bytes partido justo antes de un bloque lleno se arma entero.</summary>
+    [Fact]
+    public void Un_caracter_de_cuatro_bytes_partido_antes_de_un_bloque_lleno_se_arma()
+    {
+        var (emu, buf) = Nuevo(200, 60);
+        var cohete = Encoding.UTF8.GetBytes("\U0001F680");
+        var primero = Enumerable.Repeat((byte)'a', 4093).Concat(cohete.Take(3)).ToArray();
+        var segundo = cohete.Skip(3).Concat(Enumerable.Repeat((byte)'a', 4095)).ToArray();
+
+        emu.Write(primero);
+        emu.Write(segundo);
+
+        var texto = string.Concat(Enumerable.Range(0, buf.Rows).Select(f => Linea(buf, f)));
+        Assert.Contains("\U0001F680", texto);
+    }
+
     [Theory]
     [InlineData("\x1b[31m", 1)]  // rojo
     [InlineData("\x1b[32m", 2)]  // verde
@@ -110,7 +140,7 @@ public class VtEmulatorTests
 
         Write(emu, "\x1b[38;2;255;128;0mX");
 
-        Assert.True(buf.At(0, 0).Foreground >= 256);
+        Assert.Equal(TerminalCell.Rgb(255, 128, 0), buf.At(0, 0).Foreground);
     }
 
     [Fact]
@@ -301,6 +331,54 @@ public class VtEmulatorTests
         Assert.Equal("uno", Linea(buf, 0));
         Assert.Equal(string.Empty, Linea(buf, 1));
         Assert.Equal("dos", Linea(buf, 2));
+    }
+
+    /// <summary>IL y DL de varias líneas mueven el bloque entero de una vez y respetan el borde de la región.</summary>
+    [Fact]
+    public void Insertar_y_borrar_varias_lineas_respeta_la_region()
+    {
+        var (emu, buf) = Nuevo(10, 6);
+        Write(emu, "a\r\nb\r\nc\r\nd\r\ne\r\nf");
+        Write(emu, "\x1b[2;5r\x1b[3;1H\x1b[2L");
+
+        Assert.Equal(["a", "b", "", "", "c", "f"], Enumerable.Range(0, 6).Select(f => Linea(buf, f)));
+
+        Write(emu, "\x1b[3;1H\x1b[2M");
+
+        Assert.Equal(["a", "b", "c", "", "", "f"], Enumerable.Range(0, 6).Select(f => Linea(buf, f)));
+    }
+
+    /// <summary>SU y SD de varias líneas desplazan la región en bloque, y SU sobre la pantalla entera archiva en orden.</summary>
+    [Fact]
+    public void Desplazar_varias_lineas_en_bloque_archiva_en_orden()
+    {
+        var (emu, buf) = Nuevo(10, 4);
+        Write(emu, "1\r\n2\r\n3\r\n4");
+
+        Write(emu, "\x1b[2S");
+
+        Assert.Equal(["1", "2"], buf.Scrollback.Select(fila => TerminalBuffer.Texto(fila).TrimEnd()));
+        Assert.Equal(["3", "4", "", ""], Enumerable.Range(0, 4).Select(f => Linea(buf, f)));
+
+        Write(emu, "\x1b[1T");
+
+        Assert.Equal(["", "3", "4", ""], Enumerable.Range(0, 4).Select(f => Linea(buf, f)));
+    }
+
+    /// <summary>La pantalla alternativa no guarda historial: lo que sale por arriba sólo se cuenta.</summary>
+    [Fact]
+    public void La_pantalla_alternativa_no_acumula_historial()
+    {
+        var (emu, _) = Nuevo(10, 3);
+        Write(emu, "\x1b[?1049h");
+
+        for (var i = 0; i < 20; i++)
+        {
+            Write(emu, $"{i}\r\n");
+        }
+
+        Assert.Empty(emu.Buffer.Scrollback);
+        Assert.True(emu.Buffer.LineasArchivadas >= 18);
     }
 
     [Fact]
@@ -512,25 +590,55 @@ public class VtEmulatorTests
         Assert.Equal("xy", Linea(buf, 0));
     }
 
-    [Fact]
-    public void Los_modos_de_reporte_de_mouse_se_registran_por_separado()
+    /// <summary>Como en xterm, pedir un modo de mouse reemplaza al anterior y soltar cualquiera apaga el reporte.</summary>
+    [Theory]
+    [InlineData("\x1b[?1000h\x1b[?1002h", ModoDeMouse.Arrastre)]
+    [InlineData("\x1b[?1003h\x1b[?1000h", ModoDeMouse.Normal)]
+    [InlineData("\x1b[?1000h\x1b[?1002h\x1b[?1002l", ModoDeMouse.Ninguno)]
+    [InlineData("\x1b[?1002h\x1b[?1000l", ModoDeMouse.Ninguno)]
+    [InlineData("\x1b[?9h", ModoDeMouse.X10)]
+    public void Un_modo_de_mouse_reemplaza_al_anterior(string secuencia, ModoDeMouse esperado)
     {
         var (emu, _) = Nuevo();
 
-        Write(emu, "\x1b[?1000h\x1b[?1002h\x1b[?1006h");
-        Assert.True(emu.MouseTrackingNormal);
-        Assert.True(emu.MouseTrackingButtonEvent);
-        Assert.True(emu.MouseTrackingSgr);
+        Write(emu, secuencia);
 
-        Write(emu, "\x1b[?1000l\x1b[?1002l\x1b[?1006l");
-        Assert.False(emu.MouseTrackingNormal);
-        Assert.False(emu.MouseTrackingButtonEvent);
-        Assert.False(emu.MouseTrackingSgr);
+        Assert.Equal(esperado, emu.ModoDeMouse);
+    }
+
+    /// <summary>Pedir una codificación reemplaza a la anterior; soltarla sólo vale si es la vigente.</summary>
+    [Theory]
+    [InlineData("\x1b[?1006h", CodificacionDeMouse.Sgr)]
+    [InlineData("\x1b[?1006h\x1b[?1015h", CodificacionDeMouse.Urxvt)]
+    [InlineData("\x1b[?1006h\x1b[?1005l", CodificacionDeMouse.Sgr)]
+    [InlineData("\x1b[?1006h\x1b[?1006l", CodificacionDeMouse.X10)]
+    public void Una_codificacion_de_mouse_reemplaza_a_la_anterior(string secuencia, CodificacionDeMouse esperada)
+    {
+        var (emu, _) = Nuevo();
+
+        Write(emu, secuencia);
+
+        Assert.Equal(esperada, emu.CodificacionDeMouse);
+        Assert.Equal(esperada == CodificacionDeMouse.Sgr, emu.MouseTrackingSgr);
     }
 }
 
 public class KeyboardMapperTests
 {
+    /// <summary>Qué combinaciones se quedan en la aplicación en lugar de ir al servidor.</summary>
+    [Theory]
+    [InlineData(Keys.F4, false, true, false, false)]
+    [InlineData(Keys.F4, false, true, true, true)]
+    [InlineData(Keys.F4, false, false, false, true)]
+    [InlineData(Keys.NumPad2, false, true, false, false)]
+    [InlineData(Keys.Divide, false, true, false, false)]
+    [InlineData(Keys.NumPad2, false, false, false, true)]
+    [InlineData(Keys.A, false, true, false, true)]
+    [InlineData(Keys.LMenu, false, true, false, false)]
+    [InlineData(Keys.ShiftKey, false, false, true, false)]
+    public void Decide_si_la_tecla_va_al_servidor(Keys tecla, bool control, bool alt, bool shift, bool va) =>
+        Assert.Equal(va, KeyboardMapper.DebeIrAlServidor(tecla, control, alt, shift));
+
     [Theory]
     [InlineData(Keys.Up, "\x1b[A")]
     [InlineData(Keys.Down, "\x1b[B")]

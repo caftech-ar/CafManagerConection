@@ -85,7 +85,20 @@ public sealed class TerminalPalette
 
     public static TerminalPalette Light { get; } = new(false);
 
+    /// <summary>La paleta del tema pedido.</summary>
+    /// <param name="dark">Si el tema es oscuro.</param>
+    /// <returns>La paleta compartida de ese tema.</returns>
     public static TerminalPalette For(bool dark) => dark ? Dark : Light;
+
+    /// <summary>Color opaco a una proporción del camino entre dos colores.</summary>
+    /// <param name="a">Color de partida.</param>
+    /// <param name="b">Color de llegada.</param>
+    /// <param name="proporcion">0 da <paramref name="a"/>, 1 da <paramref name="b"/>.</param>
+    /// <returns>La mezcla, sin transparencia.</returns>
+    internal static Color Mezclar(Color a, Color b, double proporcion) => Color.FromArgb(
+        (int)(a.R + ((b.R - a.R) * proporcion)),
+        (int)(a.G + ((b.G - a.G) * proporcion)),
+        (int)(a.B + ((b.B - a.B) * proporcion)));
 
     /// <summary>Construye los 240 colores restantes de la paleta de 256: un cubo de 6x6x6 y una escala de 24 grises, como los define XTerm.</summary>
     private void BuildExtended()

@@ -57,12 +57,16 @@ public class RendimientoYAnchoTests
             $"60 cuadros completos tardaron {reloj.ElapsedMilliseconds} ms; el piso es 1000 ms.");
     }
 
+    /// <summary>1,6 MB de texto sin secuencias se procesan en menos de un segundo y sin pedir memoria de más.</summary>
     [Fact]
     public void Una_rafaga_grande_de_texto_corrido_no_se_atraganta()
     {
+        // 18,5 MB medidos con el historial en anillo; el tope deja un 30 % de margen.
+        const long topeDeMemoria = 24L * 1024 * 1024;
         var (emu, _) = Nuevo();
         var bloque = Encoding.UTF8.GetBytes(new string('x', 8_000) + "\r\n");
 
+        var asignadoAntes = GC.GetAllocatedBytesForCurrentThread();
         var reloj = Stopwatch.StartNew();
 
         for (var i = 0; i < 200; i++)
@@ -71,17 +75,20 @@ public class RendimientoYAnchoTests
         }
 
         reloj.Stop();
+        var asignado = GC.GetAllocatedBytesForCurrentThread() - asignadoAntes;
 
+        Assert.True(
+            asignado < topeDeMemoria,
+            $"1,6 MB de texto corrido pidieron {asignado / 1048576.0:F1} MB de memoria.");
         Assert.True(
             reloj.ElapsedMilliseconds < 1000,
             $"1,6 MB de texto corrido tardaron {reloj.ElapsedMilliseconds} ms.");
     }
 
+    /// <summary>El historial lleno conserva exactamente las últimas líneas, en orden, por más texto que llegue.</summary>
     [Fact]
     public void El_historial_no_crece_sin_limite_por_mas_que_llueva_texto()
     {
-        // Se admite un excedente del 10 %: el recorte se hace por tandas, no línea por línea,
-        // porque quitar el primer elemento de la lista desplaza todos los demás.
         const int tope = 100;
         var buffer = new TerminalBuffer(80, 24, scrollbackLimit: tope);
         var emu = new VtEmulator(buffer);
@@ -91,14 +98,35 @@ public class RendimientoYAnchoTests
             emu.Write(Encoding.UTF8.GetBytes($"linea {i}\r\n"));
         }
 
-        Assert.True(
-            buffer.Scrollback.Count <= tope + (tope / 10),
-            $"el historial creció a {buffer.Scrollback.Count} líneas con un tope de {tope}.");
+        Assert.Equal(tope, buffer.Scrollback.Count);
+        Assert.Equal("linea 377", TerminalBuffer.Texto(buffer.Scrollback[0]).TrimEnd());
+        Assert.Equal("linea 476", TerminalBuffer.Texto(buffer.Scrollback[tope - 1]).TrimEnd());
+    }
+
+    /// <summary>Bajar el tope descarta las más viejas y subirlo deja lugar sin perder las que quedaron.</summary>
+    [Fact]
+    public void Cambiar_el_tope_conserva_las_lineas_mas_nuevas()
+    {
+        var buffer = new TerminalBuffer(80, 3, scrollbackLimit: 10);
+        var emu = new VtEmulator(buffer);
+
+        for (var i = 0; i < 20; i++)
+        {
+            emu.Write(Encoding.UTF8.GetBytes($"linea {i}\r\n"));
+        }
+
+        buffer.ScrollbackLimit = 4;
+        buffer.ScrollbackLimit = 50;
+        emu.Write(Encoding.UTF8.GetBytes("otra\r\n"));
+
+        Assert.Equal(
+            ["linea 14", "linea 15", "linea 16", "linea 17", "linea 18"],
+            buffer.Scrollback.Select(f => TerminalBuffer.Texto(f).TrimEnd()));
     }
 
     /// <remarks>
-    /// Con 220 columnas y TerminalCell de 8 bytes, archivar la fila entera pesaba ~1,8 KB
-    /// aunque sólo tuviera "hola"; recortada a la última columna con contenido pesa ~32 bytes.
+    /// Con 220 columnas y TerminalCell de 24 bytes, archivar la fila entera pesaría ~5,2 KB
+    /// aunque sólo tuviera "hola"; recortada a la última columna con contenido pesa ~96 bytes.
     /// </remarks>
     [Fact]
     public void Una_linea_corta_archivada_en_una_grilla_ancha_no_ocupa_el_ancho_entero()
@@ -195,5 +223,47 @@ public class RendimientoYAnchoTests
         emu.Write(Encoding.UTF8.GetBytes("ok \U0001F600 listo"));
 
         Assert.Contains("listo", buf.LineText(0), StringComparison.Ordinal);
+    }
+
+    /// <summary>Escribir un tramo de una vez deja las mismas celdas, el mismo cursor y el mismo historial que escribirlo de a uno.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void Escribir_un_tramo_equivale_a_escribir_de_a_uno(bool autoWrap, bool insercion)
+    {
+        const string texto = "abcdefghijklmnopqrstuvwxy";
+
+        TerminalBuffer Preparar()
+        {
+            var b = new TerminalBuffer(10, 3, scrollbackLimit: 10) { AutoWrap = autoWrap };
+            b.Write('漢', null, 2, TerminalCell.DefaultColor, TerminalCell.DefaultColor, CellFlags.None);
+            b.CursorX = 5;
+            b.Write('字', null, 2, TerminalCell.DefaultColor, TerminalCell.DefaultColor, CellFlags.None);
+            b.CursorX = 1;
+            b.InsertMode = insercion;
+            return b;
+        }
+
+        var deUno = Preparar();
+        var deTramo = Preparar();
+
+        foreach (var c in texto)
+        {
+            deUno.Write(c, null, 1, 3, 4, CellFlags.Bold);
+        }
+
+        deTramo.WriteAscii(texto, 3, 4, CellFlags.Bold);
+
+        Assert.Equal((deUno.CursorX, deUno.CursorY, deUno.WrapPending), (deTramo.CursorX, deTramo.CursorY, deTramo.WrapPending));
+        Assert.Equal(deUno.Scrollback.Count, deTramo.Scrollback.Count);
+
+        for (var fila = 0; fila < 3; fila++)
+        {
+            for (var columna = 0; columna < 10; columna++)
+            {
+                Assert.Equal(deUno.At(fila, columna), deTramo.At(fila, columna));
+            }
+        }
     }
 }

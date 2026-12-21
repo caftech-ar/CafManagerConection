@@ -152,4 +152,44 @@ public sealed class BuscadorDeTerminalTests
         Assert.False(coincidencia.EsPantalla);
         Assert.Same(buf.Scrollback[0], coincidencia.LineaHistorial);
     }
+
+    /// <summary>Un carácter ancho antes de la coincidencia no la corre: la columna es la de la pantalla.</summary>
+    [Fact]
+    public void Un_ancho_antes_de_la_coincidencia_no_la_corre()
+    {
+        var (emu, buf) = Nuevo();
+        Write(emu, "漢abc");
+
+        var coincidencia = Assert.Single(BuscadorDeTerminal.Buscar(buf, "abc"));
+
+        Assert.Equal((2, 3), (coincidencia.Columna, coincidencia.Longitud));
+    }
+
+    /// <summary>En el historial, un acento combinado se encuentra y no corre lo que sigue.</summary>
+    [Fact]
+    public void En_el_historial_un_acento_combinado_no_corre_la_columna()
+    {
+        var (emu, buf) = Nuevo();
+        Write(emu, "e\u0301xyz\r\n\r\n\r\n\r\n");
+
+        var coincidencias = BuscadorDeTerminal.Buscar(buf, "xyz");
+        var acento = BuscadorDeTerminal.Buscar(buf, "e\u0301");
+
+        var coincidencia = Assert.Single(coincidencias);
+        Assert.False(coincidencia.EsPantalla);
+        Assert.Equal((1, 3), (coincidencia.Columna, coincidencia.Longitud));
+        Assert.Equal((0, 1), (Assert.Single(acento).Columna, Assert.Single(acento).Longitud));
+    }
+
+    /// <summary>Buscar un emoji marca las dos columnas que ocupa.</summary>
+    [Fact]
+    public void Un_emoji_buscado_ocupa_dos_columnas()
+    {
+        var (emu, buf) = Nuevo();
+        Write(emu, "a\U0001F680b");
+
+        var coincidencia = Assert.Single(BuscadorDeTerminal.Buscar(buf, "\U0001F680"));
+
+        Assert.Equal((1, 2), (coincidencia.Columna, coincidencia.Longitud));
+    }
 }

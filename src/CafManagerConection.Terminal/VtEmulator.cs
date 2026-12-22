@@ -42,6 +42,7 @@ public sealed class VtEmulator
     private const int MaximoDeParametros = 32;
     private const int MaximoDeValores = MaximoDeParametros * 4;
     private const int MaximoDeCadena = 4096;
+    private const int MaximoDeCopia = 1 << 20;
 
     private readonly Decoder _decoder = new UTF8Encoding(false).GetDecoder();
     private readonly char[] _chars = new char[4096];
@@ -151,6 +152,9 @@ public sealed class VtEmulator
 
     /// <summary>El servidor fijó un título distinto con OSC 0 o 2; lleva el texto tal como llegó.</summary>
     public event EventHandler<string>? TituloCambiado;
+
+    /// <summary>El servidor pidió con OSC 52 copiar un texto al portapapeles; lleva el texto ya decodificado y nunca vacío.</summary>
+    public event EventHandler<string>? CopiaPedida;
 
     /// <summary>Interpreta lo que mandó el servidor, en UTF-8, y lo aplica al búfer activo.</summary>
     /// <param name="data">Los bytes; una secuencia o un carácter partido entre dos llamadas sigue en la próxima.</param>
@@ -1324,9 +1328,16 @@ public sealed class VtEmulator
             return;
         }
 
-        if (_osc.Length < MaximoDeCadena)
+        if (_osc.Length < MaximoDelOsc)
         {
-            _osc.Append(char.ConvertFromUtf32(c));
+            if (c < 0x10000)
+            {
+                _osc.Append((char)c);
+            }
+            else
+            {
+                _osc.Append(char.ConvertFromUtf32(c));
+            }
         }
         else
         {
@@ -1358,6 +1369,41 @@ public sealed class VtEmulator
                 Title = nuevo;
                 TituloCambiado?.Invoke(this, nuevo);
             }
+        }
+        else if (comando == 52)
+        {
+            PedirCopia(texto[(corte + 1)..]);
+        }
+    }
+
+    /// <summary>Cuántos caracteres admite el OSC en curso: un pedido de copia lleva el texto entero en base64.</summary>
+    private int MaximoDelOsc =>
+        _osc.Length >= 3 && _osc[0] == '5' && _osc[1] == '2' && _osc[2] == ';' ? MaximoDeCopia : MaximoDeCadena;
+
+    /// <summary>Avisa el texto que el servidor pidió copiar con OSC 52; la consulta del portapapeles, los datos vacíos y el base64 inválido se descartan.</summary>
+    /// <param name="argumentos">Lo que sigue a «52;»: los destinos, un punto y coma y el texto en base64.</param>
+    private void PedirCopia(string argumentos)
+    {
+        var corte = argumentos.IndexOf(';', StringComparison.Ordinal);
+
+        if (corte < 0)
+        {
+            return;
+        }
+
+        var datos = argumentos[(corte + 1)..];
+        var bytes = new byte[(datos.Length + 3) / 4 * 3];
+
+        if (datos.Length == 0 || !Convert.TryFromBase64String(datos, bytes, out var escritos))
+        {
+            return;
+        }
+
+        var copia = Encoding.UTF8.GetString(bytes, 0, escritos);
+
+        if (copia.Length > 0)
+        {
+            CopiaPedida?.Invoke(this, copia);
         }
     }
 

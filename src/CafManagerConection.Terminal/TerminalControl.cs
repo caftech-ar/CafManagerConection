@@ -66,6 +66,7 @@ public sealed class TerminalControl : Control
         _emulator.ResponseRequested += (_, data) => UserInput?.Invoke(this, data);
         _emulator.Campana += (_, _) => Destellar();
         _emulator.TituloCambiado += (_, titulo) => TituloCambiado?.Invoke(this, LimpiarTitulo(titulo));
+        _emulator.CopiaPedida += (_, texto) => CopiarAlPortapapeles(texto);
 
         PublicarEnElHiloCreador = PublicarConElContexto;
 
@@ -489,6 +490,11 @@ public sealed class TerminalControl : Control
         AjustarSeleccionAlHistorial();
         RehacerBusquedaAlCambiarLaPantalla(estabaEnAlternativa);
         ProgramarActualizacionDeLaBusqueda();
+
+        if (_enlaceResaltado is not null)
+        {
+            ActualizarEnlaceBajoElMouse(ModifierKeys.HasFlag(Keys.Control));
+        }
     }
 
     /// <summary>Cuánto queda subida la vista después de procesar un trozo: lo que ya estaba más las líneas que pasaron al historial, sin pasar del historial que hay.</summary>
@@ -602,6 +608,7 @@ public sealed class TerminalControl : Control
         base.OnLostFocus(e);
         _blink.Stop();
         SoltarBotonesReportados(todos: true);
+        ActualizarEnlaceBajoElMouse(conCtrl: false);
 
         if (_emulator.ReportarFoco)
         {
@@ -855,11 +862,13 @@ public sealed class TerminalControl : Control
 
             var seleccionado = EstaSeleccionado(pantallaFila, x);
             var resaltado = Resaltado(x);
+            var enEnlace = EstaEnElEnlace(pantallaFila, x);
 
             while (x < linea.Length
                    && MismaPresentacion(linea[x], celda)
                    && EstaSeleccionado(pantallaFila, x) == seleccionado
-                   && Resaltado(x) == resaltado)
+                   && Resaltado(x) == resaltado
+                   && EstaEnElEnlace(pantallaFila, x) == enEnlace)
             {
                 x++;
             }
@@ -904,12 +913,14 @@ public sealed class TerminalControl : Control
             DibujarTramo(g, linea, inicio, x, y, fuente, tinta);
 
             // Subrayado y tachado se trazan sobre el tramo entero: con la fuente quedaban cortados en los espacios y en lo que se dibuja de a un carácter.
-            if ((celda.Flags & (CellFlags.Underline | CellFlags.Strike)) != 0)
+            var subrayado = enEnlace || (celda.Flags & CellFlags.Underline) != 0;
+
+            if (subrayado || (celda.Flags & CellFlags.Strike) != 0)
             {
                 var trazo = Pincel(tinta);
                 var grosor = Math.Max(1, _cellHeight / 16);
 
-                if ((celda.Flags & CellFlags.Underline) != 0)
+                if (subrayado)
                 {
                     g.FillRectangle(trazo, rect.X, rect.Bottom - (2 * grosor), rect.Width, grosor);
                 }
@@ -1177,7 +1188,7 @@ public sealed class TerminalControl : Control
         HistorialAlFinal,
     }
 
-    /// <summary>Decide si una combinación de teclas la atiende la aplicación o se manda al servidor; Ctrl+Tab y Ctrl+Shift+Tab cambian de pestaña, Ctrl+RePág y Ctrl+AvPág van al servidor y el historial se desplaza con Shift+RePág y Ctrl+Shift+RePág, Inicio o Fin.</summary>
+    /// <summary>Decide si una combinación de teclas la atiende la aplicación o se manda al servidor; Ctrl+Tab y Ctrl+Shift+Tab cambian de pestaña, Ctrl+V pega, Ctrl+RePág y Ctrl+AvPág van al servidor y el historial se desplaza con Shift+RePág y Ctrl+Shift+RePág, Inicio o Fin.</summary>
     /// <param name="tecla">La tecla apretada.</param>
     /// <param name="control">Si Ctrl está apretada.</param>
     /// <param name="shift">Si Shift está apretada.</param>
@@ -1236,6 +1247,7 @@ public sealed class TerminalControl : Control
         {
             switch (tecla)
             {
+                case Keys.V: return AccionDeTeclado.Pegar;
                 case Keys.Add or Keys.Oemplus: return AccionDeTeclado.ZoomMas;
                 case Keys.Subtract or Keys.OemMinus: return AccionDeTeclado.ZoomMenos;
                 case Keys.D0 or Keys.NumPad0: return AccionDeTeclado.ZoomDeOrigen;
@@ -1249,6 +1261,11 @@ public sealed class TerminalControl : Control
     /// <param name="e">La tecla y sus modificadoras.</param>
     protected override void OnKeyDown(KeyEventArgs e)
     {
+        if (e.KeyCode == Keys.ControlKey)
+        {
+            ActualizarEnlaceBajoElMouse(conCtrl: true);
+        }
+
         if (!KeyboardMapper.DebeIrAlServidor(e.KeyCode, e.Control, e.Alt, e.Shift))
         {
             return;
@@ -1537,11 +1554,15 @@ public sealed class TerminalControl : Control
         var shift = ModifierKeys.HasFlag(Keys.Shift);
         var control = ModifierKeys.HasFlag(Keys.Control);
 
+        _enlaceApretado = control && e.Button == MouseButtons.Left
+            ? EnlaceEnCelda(ToCell(e.Location))?.Url
+            : null;
+
         // Con la aplicación pidiendo el mouse (mc, htop, vim con mouse=a) el clic es de ella; Shift lo
         // recupera para seleccionar, como en xterm y PuTTY.
         if (ReportaMouse)
         {
-            if (!shift && BotonDe(e.Button) is { } boton)
+            if (!shift && _enlaceApretado is null && BotonDe(e.Button) is { } boton)
             {
                 LimpiarSeleccion();
 
@@ -1669,15 +1690,13 @@ public sealed class TerminalControl : Control
         }
     }
 
-    /// <summary>Mueve la barra o la selección en curso, o reporta el movimiento a la aplicación que lo pidió.</summary>
+    /// <summary>Mueve la barra o la selección en curso, o reporta el movimiento a la aplicación que lo pidió; con Ctrl subraya el enlace bajo el mouse.</summary>
     /// <param name="e">Dónde está el mouse.</param>
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
 
-        Cursor = HayBarraDeDesplazamiento && CanalDeDesplazamiento.Contains(e.Location)
-            ? Cursors.Default
-            : Cursors.IBeam;
+        ActualizarEnlaceResaltado(e.Location, ModifierKeys.HasFlag(Keys.Control));
 
         if (_arrastrandoBarra)
         {
@@ -1724,6 +1743,9 @@ public sealed class TerminalControl : Control
     {
         base.OnMouseUp(e);
 
+        var enlace = _enlaceApretado;
+        _enlaceApretado = null;
+
         if (_arrastrandoBarra)
         {
             _arrastrandoBarra = false;
@@ -1743,12 +1765,13 @@ public sealed class TerminalControl : Control
 
         if (e.Button is MouseButtons.Left or MouseButtons.Middle)
         {
-            TerminarSeleccion();
+            TerminarSeleccion(e.Button == MouseButtons.Left ? enlace : null);
         }
     }
 
-    /// <summary>Cierra la selección en curso y la copia; un clic sin arrastre la descarta.</summary>
-    internal void TerminarSeleccion()
+    /// <summary>Cierra la selección en curso y la copia; un clic sin arrastre la descarta y, si fue con Ctrl sobre un enlace, lo abre.</summary>
+    /// <param name="enlace">La dirección sobre la que se apretó con Ctrl, o null.</param>
+    internal void TerminarSeleccion(string? enlace = null)
     {
         if (_selectionStart is not { } a || _selectionEnd is not { } b)
         {
@@ -1758,10 +1781,167 @@ public sealed class TerminalControl : Control
         if (a == b && !_seleccionPorClics)
         {
             LimpiarSeleccion();
+
+            if (enlace is not null)
+            {
+                AbrirEnlace(enlace);
+            }
+
             return;
         }
 
         CopySelection();
+    }
+
+    /// <summary>Al salir el mouse deja de subrayar el enlace.</summary>
+    /// <param name="e">El evento.</param>
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        ActualizarEnlaceResaltado(new Point(-1, -1), conCtrl: false);
+    }
+
+    /// <summary>Al soltar Ctrl deja de subrayar el enlace bajo el mouse.</summary>
+    /// <param name="e">La tecla soltada.</param>
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        base.OnKeyUp(e);
+
+        if (e.KeyCode == Keys.ControlKey)
+        {
+            ActualizarEnlaceBajoElMouse(conCtrl: false);
+        }
+    }
+
+    /// <summary>El enlace subrayado bajo el mouse mientras se aprieta Ctrl.</summary>
+    private (string Url, Point Inicio, Point Fin)? _enlaceResaltado;
+
+    /// <summary>El enlace sobre el que se apretó el botón izquierdo con Ctrl; se abre si se suelta sin arrastrar.</summary>
+    private string? _enlaceApretado;
+
+    /// <summary>Abre una dirección web en el navegador predeterminado; la prueba lo reemplaza para no lanzar nada.</summary>
+    internal Action<string> AbrirEnElNavegador = direccion =>
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(direccion) { UseShellExecute = true })?.Dispose();
+
+    /// <summary>Abre una dirección http o https en el navegador; cualquier otra se descarta y, si el navegador no abre, destella.</summary>
+    /// <param name="direccion">La dirección del enlace.</param>
+    internal void AbrirEnlace(string direccion)
+    {
+        if (!DetectorDeEnlaces.EsWeb(direccion))
+        {
+            return;
+        }
+
+        try
+        {
+            AbrirEnElNavegador(direccion);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            Destellar();
+        }
+    }
+
+    /// <summary>Subraya el enlace bajo un punto si Ctrl está apretada, lo quita si no, y pone el cursor que corresponde.</summary>
+    /// <param name="punto">Dónde está el mouse, en el control.</param>
+    /// <param name="conCtrl">Si Ctrl está apretada.</param>
+    private void ActualizarEnlaceResaltado(Point punto, bool conCtrl)
+    {
+        var enLaBarra = HayBarraDeDesplazamiento && CanalDeDesplazamiento.Contains(punto);
+        var enlace = conCtrl && !enLaBarra && ClientRectangle.Contains(punto)
+            ? EnlaceEnCelda(ToCell(punto))
+            : null;
+
+        Cursor = enLaBarra ? Cursors.Default : enlace is null ? Cursors.IBeam : Cursors.Hand;
+
+        if (enlace == _enlaceResaltado)
+        {
+            return;
+        }
+
+        _enlaceResaltado = enlace;
+        Invalidate();
+    }
+
+    /// <summary>Vuelve a buscar el enlace bajo el mouse cuando cambia Ctrl o el contenido y el mouse sigue quieto.</summary>
+    /// <param name="conCtrl">Si Ctrl está apretada.</param>
+    private void ActualizarEnlaceBajoElMouse(bool conCtrl)
+    {
+        if (IsHandleCreated)
+        {
+            ActualizarEnlaceResaltado(PointToClient(MousePosition), conCtrl);
+        }
+    }
+
+    /// <summary>Si una celda de la vista es parte del enlace subrayado.</summary>
+    /// <param name="pantallaFila">Fila visible.</param>
+    /// <param name="columna">Columna de la celda.</param>
+    /// <returns>True si la celda va subrayada como enlace.</returns>
+    private bool EstaEnElEnlace(int pantallaFila, int columna) =>
+        _enlaceResaltado is { } enlace
+        && TramoDeFila(NumeroDeLinea(pantallaFila), enlace.Inicio, enlace.Fin, _buffer.Columns - 1, rectangular: false) is { } tramo
+        && columna >= tramo.Desde
+        && columna <= tramo.Hasta;
+
+    /// <summary>El enlace web que pasa por una celda, entero aunque el ajuste automático lo haya partido en varias filas.</summary>
+    /// <param name="celda">Columna y número de línea.</param>
+    /// <returns>La dirección y sus celdas de inicio y de fin, o null si la celda no cae en un enlace.</returns>
+    internal (string Url, Point Inicio, Point Fin)? EnlaceEnCelda(Point celda)
+    {
+        if (_buffer.PorNumero(celda.Y) is null)
+        {
+            return null;
+        }
+
+        var (texto, celdas) = LineaConCeldas(celda.Y);
+        var indice = celdas.IndexOf(celda);
+
+        if (indice < 0 || DetectorDeEnlaces.EnlaceEn(texto, indice) is not { } enlace)
+        {
+            return null;
+        }
+
+        return (
+            texto.Substring(enlace.Inicio, enlace.Largo),
+            celdas[enlace.Inicio],
+            celdas[enlace.Inicio + enlace.Largo - 1]);
+    }
+
+    /// <summary>El texto de la línea a la que pertenece una fila, con las filas que unió el ajuste automático, y la celda de cada carácter.</summary>
+    /// <param name="numero">Número de línea de una de sus filas; tiene que existir.</param>
+    /// <returns>El texto y, para cada carácter, su columna y número de línea.</returns>
+    private (string Texto, List<Point> Celdas) LineaConCeldas(int numero)
+    {
+        while (_buffer.PorNumero(numero - 1) is { } anterior
+               && TerminalBuffer.ColumnaDeContinuacion(anterior) >= 0)
+        {
+            numero--;
+        }
+
+        var texto = new StringBuilder();
+        var celdas = new List<Point>();
+
+        while (_buffer.PorNumero(numero) is { } fila)
+        {
+            var marca = TerminalBuffer.ColumnaDeContinuacion(fila);
+            var (parte, columnas) = TerminalBuffer.TextoConColumnas(marca >= 0 ? fila.AsSpan(0, marca + 1) : fila);
+
+            texto.Append(parte);
+
+            foreach (var columna in columnas)
+            {
+                celdas.Add(new Point(columna, numero));
+            }
+
+            if (marca < 0)
+            {
+                break;
+            }
+
+            numero++;
+        }
+
+        return (texto.ToString(), celdas);
     }
 
     /// <summary>Informa el suelte de los botones que la aplicación cree apretados cuando el suelte real no va a llegar.</summary>
@@ -2028,13 +2208,19 @@ public sealed class TerminalControl : Control
             menu.Items.Add(item);
         }
 
+        if (EnlaceEnCelda(ToCell(donde)) is { } enlace)
+        {
+            Agregar("Abrir enlace", "Ctrl+clic", true, () => AbrirEnlace(enlace.Url));
+            menu.Items.Add(new ToolStripSeparator());
+        }
+
         Agregar("Copiar", "Ctrl+Ins", HaySeleccion, () =>
         {
             CopySelection();
             LimpiarSeleccion();
         });
 
-        Agregar("Pegar", "Shift+Ins", HayTextoParaPegar(), Paste);
+        Agregar("Pegar", "Ctrl+V", HayTextoParaPegar(), Paste);
         menu.Items.Add(new ToolStripSeparator());
         Agregar("Seleccionar lo visible", "Ctrl+Shift+A", true, SelectAll);
 
@@ -2120,11 +2306,16 @@ public sealed class TerminalControl : Control
     {
         var texto = SelectedText;
 
-        if (texto.Length == 0)
+        if (texto.Length > 0)
         {
-            return;
+            CopiarAlPortapapeles(texto);
         }
+    }
 
+    /// <summary>Copia un texto al portapapeles; si el portapapeles no está disponible, no hace nada.</summary>
+    /// <param name="texto">Lo que se copia.</param>
+    private void CopiarAlPortapapeles(string texto)
+    {
         try
         {
             EscribirEnPortapapeles(texto);

@@ -25,14 +25,13 @@ internal static class Pinceles
     /// <summary>Pincel de una clave de la paleta de iconos («azul», «verde»...).</summary>
     public static Brush DeColor(string? clave) => De(PaletaIconos.ClaveDeRecurso(clave));
 
-    /// <summary>El fondo y el texto de una etiqueta suave del color dado, sobre la superficie lateral del tema activo.</summary>
+    /// <summary>El fondo y el texto de una etiqueta del color dado, iguales en los dos temas.</summary>
     /// <param name="color">El pincel del color de la etiqueta; si no es de un solo color, se toma gris.</param>
     /// <returns>Los dos pinceles, congelados.</returns>
     public static (Brush Fondo, Brush Texto) DeEtiqueta(Brush color)
     {
         var tono = color is SolidColorBrush solido ? solido.Color : Colors.Gray;
-        var superficie = De("Lateral") is SolidColorBrush lateral ? lateral.Color : Colors.White;
-        var (fondo, texto) = Contraste.EtiquetaSuave(tono, superficie);
+        var (fondo, texto) = Contraste.Etiqueta(tono);
 
         return (Congelado(fondo), Congelado(texto));
     }
@@ -49,7 +48,7 @@ internal static class Pinceles
     }
 }
 
-/// <summary>El fondo de una etiqueta suave: su color diluido en la superficie lateral.</summary>
+/// <summary>El fondo de una etiqueta: su color, oscurecido lo justo para que la letra blanca se lea.</summary>
 public sealed class FondoDeEtiqueta : IValueConverter
 {
     /// <summary>Calcula el fondo a partir del color de la etiqueta.</summary>
@@ -64,7 +63,7 @@ public sealed class FondoDeEtiqueta : IValueConverter
         throw new NotSupportedException();
 }
 
-/// <summary>El texto de una etiqueta suave: su color oscurecido o aclarado hasta leerse sobre su fondo.</summary>
+/// <summary>El texto de una etiqueta: siempre blanco.</summary>
 public sealed class TextoDeEtiqueta : IValueConverter
 {
     /// <summary>Calcula el texto a partir del color de la etiqueta.</summary>
@@ -182,9 +181,6 @@ public static class Contraste
         return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
     }
 
-    /// <summary>Contraste del texto de una etiqueta contra su fondo suave.</summary>
-    public const double DelTextoDeEtiqueta = 7.0;
-
     /// <summary>Mezcla dos colores opacos.</summary>
     /// <param name="a">El color que pesa <paramref name="proporcion"/>.</param>
     /// <param name="b">El otro color.</param>
@@ -197,23 +193,19 @@ public static class Contraste
         return Color.FromRgb(Canal(a.R, b.R), Canal(a.G, b.G), Canal(a.B, b.B));
     }
 
-    /// <summary>Los colores de una etiqueta suave: el fondo es su color diluido en la superficie, y el texto, su color oscurecido sobre una superficie clara o aclarado sobre una oscura hasta llegar a <see cref="DelTextoDeEtiqueta"/>.</summary>
+    /// <summary>Los colores de una etiqueta: el texto es <see cref="TextoClaro"/> y el fondo, su color oscurecido hasta llegar a <see cref="MinimoDelTexto"/> contra ese texto.</summary>
     /// <param name="color">El color de la etiqueta.</param>
-    /// <param name="superficie">El color sobre el que se dibuja la etiqueta.</param>
     /// <returns>El color del fondo y el del texto.</returns>
-    public static (Color Fondo, Color Texto) EtiquetaSuave(Color color, Color superficie)
+    public static (Color Fondo, Color Texto) Etiqueta(Color color)
     {
-        var oscura = Luminancia(superficie) < 0.5;
-        var fondo = Mezclar(color, superficie, oscura ? 0.28 : 0.16);
-        var extremo = oscura ? Colors.White : Colors.Black;
-        var texto = color;
+        var fondo = color;
 
-        for (var paso = 1; paso <= 10 && Relacion(texto, fondo) < DelTextoDeEtiqueta; paso++)
+        for (var paso = 1; paso <= 20 && Relacion(TextoClaro, fondo) < MinimoDelTexto; paso++)
         {
-            texto = Mezclar(extremo, color, paso / 10.0);
+            fondo = Mezclar(Colors.Black, color, paso / 20.0);
         }
 
-        return (fondo, texto);
+        return (fondo, TextoClaro);
     }
 
     /// <summary>El color con el que se lee mejor un texto sobre el fondo dado: blanco o casi negro.</summary>

@@ -169,11 +169,11 @@ public sealed class PaletasTests
         Assert.Equal(1.0, Contraste.Relacion(Colors.Gray, Colors.Gray), 6);
     }
 
-    /// <summary>En los dos temas, el texto de cada etiqueta suave se lee sobre su fondo, que a su vez se distingue de la barra lateral.</summary>
+    /// <summary>En los dos temas, cada etiqueta lleva letra blanca y un fondo sobre el que se lee.</summary>
     [Theory]
-    [InlineData("Paleta.Claro.xaml", ApplicationTheme.Light)]
-    [InlineData("Paleta.Oscuro.xaml", ApplicationTheme.Dark)]
-    public void Cada_color_de_etiqueta_suave_se_lee_sobre_su_fondo(string paleta, ApplicationTheme tema)
+    [InlineData("Paleta.Claro.xaml")]
+    [InlineData("Paleta.Oscuro.xaml")]
+    public void Cada_etiqueta_lleva_letra_blanca_que_se_lee_sobre_su_fondo(string paleta)
     {
         var archivo = Path.Combine(RaizDelRepositorio(), "src", "CafManagerConection.App", "Themes", paleta);
 
@@ -184,25 +184,16 @@ public sealed class PaletasTests
                 Color: (Color)ColorConverter.ConvertFromString("#" + m.Groups["argb"].Value)))
             .ToList();
 
-        var superficie = Colors.Transparent;
-
-        EnSta(() =>
-        {
-            RuntimeHelpers.RunClassConstructor(typeof(Application).TypeHandle);
-            superficie = (Color)new ThemesDictionary { Theme = tema }["SolidBackgroundFillColorSecondary"];
-        });
-
         Assert.Equal(10, colores.Count);
 
         foreach (var (clave, color) in colores)
         {
-            var (fondo, texto) = Contraste.EtiquetaSuave(color, superficie);
+            var (fondo, texto) = Contraste.Etiqueta(color);
 
+            Assert.Equal(Colors.White, texto);
             Assert.True(
-                Contraste.Relacion(texto, fondo) >= Contraste.DelTextoDeEtiqueta,
+                Contraste.Relacion(texto, fondo) >= Contraste.MinimoDelTexto,
                 $"{paleta}: {clave} da {Contraste.Relacion(texto, fondo):0.00} entre texto y fondo.");
-
-            Assert.NotEqual(superficie, fondo);
         }
     }
 

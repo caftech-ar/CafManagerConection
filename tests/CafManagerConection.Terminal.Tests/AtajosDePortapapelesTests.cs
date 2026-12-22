@@ -32,7 +32,8 @@ public sealed class AtajosDePortapapelesTests
     [Theory]
     [InlineData(Keys.Insert, false, true)]
     [InlineData(Keys.V, true, true)]
-    public void Los_dos_atajos_de_pegar(Keys tecla, bool control, bool shift) =>
+    [InlineData(Keys.V, true, false)]
+    public void Los_tres_atajos_de_pegar(Keys tecla, bool control, bool shift) =>
         Assert.Equal(Accion.Pegar, Decidir(tecla, control, shift));
 
     [Fact]

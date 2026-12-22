@@ -1,5 +1,21 @@
 # Historial de versiones
 
+## 0.3.2
+
+### Novedades
+
+- **Terminal: copiar desde la aplicación remota**. Lo que copia un programa del servidor con OSC 52
+  (por ejemplo, tmux o vim) llega al portapapeles; el servidor nunca puede leerlo.
+- **Terminal: enlaces**. Con Ctrl apretada, la dirección web bajo el mouse se subraya, y Ctrl+clic la
+  abre en el navegador; el menú de Ctrl+botón derecho suma «Abrir enlace». Sólo se abren direcciones
+  http y https, aunque el ajuste de línea las haya partido en varias filas.
+- **Terminal: Ctrl+V pega**, como en Windows; Ctrl+Shift+V y Shift+Insert siguen pegando.
+
+### Corregido
+
+- Las etiquetas del árbol llevan siempre letra blanca, en el tema claro y en el oscuro; el fondo es
+  su color, oscurecido lo justo para que se lea.
+
 ## 0.3.1
 
 ### Novedades

@@ -15,6 +15,8 @@
 
 - Las etiquetas del árbol llevan siempre letra blanca, en el tema claro y en el oscuro; el fondo es
   su color, oscurecido lo justo para que se lea.
+- Dentro de screen, mover el mouse ya no escribe caracteres sueltos: cuando un programa sale de la
+  pantalla alternativa, el terminal apaga el mouse que ese programa haya dejado prendido.
 
 ## 0.3.1
 

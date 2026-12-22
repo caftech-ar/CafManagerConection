@@ -401,6 +401,44 @@ public class XtermTests
         Assert.Equal(CodificacionDeMouse.X10, emu.CodificacionDeMouse);
     }
 
+    /// <summary>Un programa que sale sin apagar el formato SGR no se lo deja a screen 4, que sólo lee el formato viejo.</summary>
+    [Theory]
+    [InlineData("1049")]
+    [InlineData("1047")]
+    [InlineData("47")]
+    public void Al_salir_de_la_pantalla_alternativa_se_apaga_el_mouse(string modo)
+    {
+        var (emu, _, _) = Nuevo();
+
+        W(emu, $"\u001b[?{modo}h\u001b[?1003h\u001b[?1006h");
+        W(emu, $"\u001b[?{modo}l");
+
+        Assert.Equal(ModoDeMouse.Ninguno, emu.ModoDeMouse);
+        Assert.Equal(CodificacionDeMouse.X10, emu.CodificacionDeMouse);
+    }
+
+    [Fact]
+    public void El_mouse_pedido_en_la_pantalla_principal_sigue_si_no_se_sale_de_la_alternativa()
+    {
+        var (emu, _, _) = Nuevo();
+
+        W(emu, "\u001b[?1002h\u001b[?1006h\u001b[?1049l");
+
+        Assert.Equal(ModoDeMouse.Arrastre, emu.ModoDeMouse);
+        Assert.Equal(CodificacionDeMouse.Sgr, emu.CodificacionDeMouse);
+    }
+
+    [Fact]
+    public void El_mouse_que_se_pide_despues_de_salir_vuelve_a_funcionar()
+    {
+        var (emu, _, _) = Nuevo();
+
+        W(emu, "\u001b[?1049h\u001b[?1003h\u001b[?1006h\u001b[?1049l\u001b[?1000h");
+
+        Assert.Equal(ModoDeMouse.Normal, emu.ModoDeMouse);
+        Assert.Equal(CodificacionDeMouse.X10, emu.CodificacionDeMouse);
+    }
+
     [Fact]
     public void El_reporte_de_foco_se_registra()
     {

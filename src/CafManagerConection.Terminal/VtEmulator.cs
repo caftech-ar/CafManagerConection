@@ -1085,6 +1085,9 @@ public sealed class VtEmulator
         Buffer.FondoDeBorrado = _background;
     }
 
+    /// <summary>Entra a la pantalla alternativa o vuelve a la principal; al volver, apaga el mouse por si el programa que la usaba no lo hizo.</summary>
+    /// <param name="usar">True para entrar a la alternativa; false para volver a la principal.</param>
+    /// <param name="limpiarAlEntrar">Si al entrar se borra lo que la alternativa tenía.</param>
     private void UseAlternateScreen(bool usar, bool limpiarAlEntrar)
     {
         if (usar)
@@ -1117,9 +1120,17 @@ public sealed class VtEmulator
             CopiarModos(_alternate, _main);
             _alternate = null;
             Buffer = _main;
+            ApagarMouse();
         }
 
         Buffer.FondoDeBorrado = _background;
+    }
+
+    /// <summary>Deja de reportar el mouse y vuelve a la codificación de las coordenadas por omisión.</summary>
+    private void ApagarMouse()
+    {
+        _modoDeMouse = ModoDeMouse.Ninguno;
+        _codificacionDeMouse = CodificacionDeMouse.X10;
     }
 
     private static void CopiarModos(TerminalBuffer desde, TerminalBuffer hacia)
@@ -1451,8 +1462,7 @@ public sealed class VtEmulator
         ApplicationCursorKeys = false;
         BracketedPaste = false;
         TecladoNumericoEnModoAplicacion = false;
-        _modoDeMouse = ModoDeMouse.Ninguno;
-        _codificacionDeMouse = CodificacionDeMouse.X10;
+        ApagarMouse();
         ReportarFoco = false;
         SaltoConRetorno = false;
         FormaDeCursor = FormaDeCursor.Bloque;

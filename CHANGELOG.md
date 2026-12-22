@@ -27,7 +27,8 @@
 - **Docker: limpieza en la solapa Recursos** (imágenes y volúmenes sin uso, caché de compilación),
   con confirmación y el comando exacto. Columna «Dominio / ruta» con lo que publica el proxy.
 - **Docker: plegar todo y ver sólo los stacks con problemas**.
-- **Terminal**: el título que manda el servidor se ve en la pestaña y la campana hace un destello. Con
+- **Terminal**: el título que manda el servidor se ve al pasar el mouse por la pestaña, que muestra sólo
+  el nombre de la conexión, y la campana hace un destello. Con
   el foco en el terminal, Ctrl+Tab y Ctrl+Shift+Tab cambian de pestaña. Ctrl+RePág y Ctrl+AvPág llegan
   al servidor. Leer el historial ya no salta al final cuando llega salida nueva.
 - **Paleta de comandos**: Enter ejecuta lo elegido, Shift+Enter lo escribe sin ejecutar, las flechas
@@ -74,6 +75,8 @@
   default_server, el puerto 80 por omisión y los bloques stream o mail se leen bien.
 - Contraste del texto de los botones primario y destructivo en el tema oscuro, de los chips, del filtro
   activo y de la franja de métricas.
+- Las etiquetas del árbol se leen mejor: fondo suave de su color y el texto del mismo color, más
+  oscuro en el tema claro y más claro en el oscuro.
 - Colores que no seguían el cambio de tema.
 - Las pestañas se desplazan con la rueda y la elegida se trae a la vista.
 - La barra de estado muestra el estado de la pestaña activa y ya no superpone el mensaje largo.

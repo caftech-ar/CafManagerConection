@@ -69,7 +69,7 @@ El sistema SHALL procesar siempre la salida en el hilo de interfaz que creó el 
 
 ### Requirement: La campana y el título remoto tienen efecto visible
 
-El sistema SHALL mostrar un destello breve del control cuando el servidor envía BEL, y SHALL mostrar en la cabecera de la pestaña el título que fija el servidor con OSC 0 o 2, acompañando al nombre de la conexión, tras quitarle los caracteres de control y acotarle el largo; además SHALL reiniciar el parpadeo del cursor para dejarlo encendido al teclear y al llegar salida (P-37).
+El sistema SHALL mostrar un destello breve del control cuando el servidor envía BEL, y SHALL mostrar en la ayuda emergente de la pestaña el título que fija el servidor con OSC 0 o 2, sin sumarlo al nombre de la conexión que la pestaña muestra, tras quitarle los caracteres de control y acotarle el largo; además SHALL reiniciar el parpadeo del cursor para dejarlo encendido al teclear y al llegar salida (P-37).
 
 #### Scenario: Campana
 
@@ -79,12 +79,12 @@ El sistema SHALL mostrar un destello breve del control cuando el servidor envía
 #### Scenario: Título fijado por el servidor
 
 - **WHEN** el servidor fija un título con OSC 0 o 2
-- **THEN** la cabecera de la pestaña muestra el nombre de la conexión junto con el título, sin controles y con el largo acotado
+- **THEN** la pestaña sigue mostrando sólo el nombre de la conexión y su ayuda emergente muestra el título, sin controles y con el largo acotado
 
 #### Scenario: Título vacío
 
 - **WHEN** el servidor fija un título vacío
-- **THEN** la cabecera de la pestaña vuelve a mostrar sólo el nombre de la conexión
+- **THEN** la ayuda emergente de la pestaña deja de mostrar el título
 
 #### Scenario: Cursor al teclear
 

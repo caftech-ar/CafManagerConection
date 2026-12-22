@@ -24,6 +24,59 @@ internal static class Pinceles
 
     /// <summary>Pincel de una clave de la paleta de iconos («azul», «verde»...).</summary>
     public static Brush DeColor(string? clave) => De(PaletaIconos.ClaveDeRecurso(clave));
+
+    /// <summary>El fondo y el texto de una etiqueta suave del color dado, sobre la superficie lateral del tema activo.</summary>
+    /// <param name="color">El pincel del color de la etiqueta; si no es de un solo color, se toma gris.</param>
+    /// <returns>Los dos pinceles, congelados.</returns>
+    public static (Brush Fondo, Brush Texto) DeEtiqueta(Brush color)
+    {
+        var tono = color is SolidColorBrush solido ? solido.Color : Colors.Gray;
+        var superficie = De("Lateral") is SolidColorBrush lateral ? lateral.Color : Colors.White;
+        var (fondo, texto) = Contraste.EtiquetaSuave(tono, superficie);
+
+        return (Congelado(fondo), Congelado(texto));
+    }
+
+    /// <summary>Un pincel de un solo color, congelado para compartirlo entre hilos.</summary>
+    /// <param name="color">Color del pincel.</param>
+    /// <returns>El pincel.</returns>
+    public static Brush Congelado(Color color)
+    {
+        var pincel = new SolidColorBrush(color);
+        pincel.Freeze();
+
+        return pincel;
+    }
+}
+
+/// <summary>El fondo de una etiqueta suave: su color diluido en la superficie lateral.</summary>
+public sealed class FondoDeEtiqueta : IValueConverter
+{
+    /// <summary>Calcula el fondo a partir del color de la etiqueta.</summary>
+    /// <param name="value">La clave del pincel del color, o el pincel.</param>
+    /// <returns>El pincel del fondo.</returns>
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        Pinceles.DeEtiqueta(value as Brush ?? Pinceles.De(value as string ?? "IconoGris")).Fondo;
+
+    /// <summary>No convierte de vuelta.</summary>
+    /// <exception cref="NotSupportedException">Siempre.</exception>
+    public object ConvertBack(object? value, Type t, object? p, CultureInfo c) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>El texto de una etiqueta suave: su color oscurecido o aclarado hasta leerse sobre su fondo.</summary>
+public sealed class TextoDeEtiqueta : IValueConverter
+{
+    /// <summary>Calcula el texto a partir del color de la etiqueta.</summary>
+    /// <param name="value">La clave del pincel del color, o el pincel.</param>
+    /// <returns>El pincel del texto.</returns>
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        Pinceles.DeEtiqueta(value as Brush ?? Pinceles.De(value as string ?? "IconoGris")).Texto;
+
+    /// <summary>No convierte de vuelta.</summary>
+    /// <exception cref="NotSupportedException">Siempre.</exception>
+    public object ConvertBack(object? value, Type t, object? p, CultureInfo c) =>
+        throw new NotSupportedException();
 }
 
 /// <summary>Seminegrita para las carpetas, normal para el resto.</summary>
@@ -127,6 +180,40 @@ public static class Contraste
         var lb = Luminancia(b);
 
         return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+    }
+
+    /// <summary>Contraste del texto de una etiqueta contra su fondo suave.</summary>
+    public const double DelTextoDeEtiqueta = 7.0;
+
+    /// <summary>Mezcla dos colores opacos.</summary>
+    /// <param name="a">El color que pesa <paramref name="proporcion"/>.</param>
+    /// <param name="b">El otro color.</param>
+    /// <param name="proporcion">Cuánto de <paramref name="a"/> lleva la mezcla, entre 0 y 1.</param>
+    /// <returns>La mezcla, opaca.</returns>
+    public static Color Mezclar(Color a, Color b, double proporcion)
+    {
+        byte Canal(byte x, byte y) => (byte)Math.Round((x * proporcion) + (y * (1 - proporcion)));
+
+        return Color.FromRgb(Canal(a.R, b.R), Canal(a.G, b.G), Canal(a.B, b.B));
+    }
+
+    /// <summary>Los colores de una etiqueta suave: el fondo es su color diluido en la superficie, y el texto, su color oscurecido sobre una superficie clara o aclarado sobre una oscura hasta llegar a <see cref="DelTextoDeEtiqueta"/>.</summary>
+    /// <param name="color">El color de la etiqueta.</param>
+    /// <param name="superficie">El color sobre el que se dibuja la etiqueta.</param>
+    /// <returns>El color del fondo y el del texto.</returns>
+    public static (Color Fondo, Color Texto) EtiquetaSuave(Color color, Color superficie)
+    {
+        var oscura = Luminancia(superficie) < 0.5;
+        var fondo = Mezclar(color, superficie, oscura ? 0.28 : 0.16);
+        var extremo = oscura ? Colors.White : Colors.Black;
+        var texto = color;
+
+        for (var paso = 1; paso <= 10 && Relacion(texto, fondo) < DelTextoDeEtiqueta; paso++)
+        {
+            texto = Mezclar(extremo, color, paso / 10.0);
+        }
+
+        return (fondo, texto);
     }
 
     /// <summary>El color con el que se lee mejor un texto sobre el fondo dado: blanco o casi negro.</summary>

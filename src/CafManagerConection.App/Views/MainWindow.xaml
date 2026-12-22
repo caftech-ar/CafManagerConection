@@ -130,14 +130,13 @@
                         VerticalAlignment="Center"
                         CornerRadius="3"
                         Background="{Binding ClaveDePincelDeEtiqueta,
-                                    Converter={StaticResource PincelClave}}">
+                                    Converter={StaticResource FondoDeEtiqueta}}">
                     <TextBlock x:Name="_textoEtiqueta"
                                Text="{Binding EtiquetaSigla}"
                                FontSize="10"
                                FontWeight="SemiBold"
-                               Foreground="{Binding Background,
-                                                    RelativeSource={RelativeSource AncestorType=Border},
-                                                    Converter={StaticResource TextoSobreFondo}}" />
+                               Foreground="{Binding ClaveDePincelDeEtiqueta,
+                                                    Converter={StaticResource TextoDeEtiqueta}}" />
                 </Border>
 
                 <TextBlock Grid.Column="5" Text="{Binding Descripcion}"

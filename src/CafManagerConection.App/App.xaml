@@ -40,6 +40,8 @@
             <temas:PincelPorClave x:Key="PincelClave" />
             <temas:PincelDelEnfasis x:Key="PincelEnfasis" />
             <temas:TextoSobreFondo x:Key="TextoSobreFondo" />
+            <temas:FondoDeEtiqueta x:Key="FondoDeEtiqueta" />
+            <temas:TextoDeEtiqueta x:Key="TextoDeEtiqueta" />
             <temas:TextoDeEstado x:Key="TextoEstado" />
         </ResourceDictionary>
     </Application.Resources>

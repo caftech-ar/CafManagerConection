@@ -23,16 +23,16 @@ public sealed class TemaYContrasteDeLaVentanaTests
     }
 
     [Theory]
-    [InlineData("Views", "MainWindow.xaml")]
-    [InlineData("Views", "EtiquetasWindow.xaml")]
-    [InlineData("Views", "ContenedorWindow.xaml")]
+    [InlineData("Views", "MainWindow.xaml", "TextoDeEtiqueta")]
+    [InlineData("Views", "EtiquetasWindow.xaml", "TextoDeEtiqueta")]
+    [InlineData("Views", "ContenedorWindow.xaml", "TextoSobreFondo")]
     public void La_sigla_y_la_insignia_eligen_su_texto_por_contraste_y_no_llevan_blanco_fijo(
-        string carpeta, string archivo)
+        string carpeta, string archivo, string convertidor)
     {
         var xaml = Leer(carpeta, archivo);
 
         Assert.DoesNotContain("Foreground=\"White\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("Converter={StaticResource TextoSobreFondo}", xaml, StringComparison.Ordinal);
+        Assert.Contains($"Converter={{StaticResource {convertidor}}}", xaml, StringComparison.Ordinal);
     }
 
     [Fact]

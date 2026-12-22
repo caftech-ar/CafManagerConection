@@ -169,6 +169,43 @@ public sealed class PaletasTests
         Assert.Equal(1.0, Contraste.Relacion(Colors.Gray, Colors.Gray), 6);
     }
 
+    /// <summary>En los dos temas, el texto de cada etiqueta suave se lee sobre su fondo, que a su vez se distingue de la barra lateral.</summary>
+    [Theory]
+    [InlineData("Paleta.Claro.xaml", ApplicationTheme.Light)]
+    [InlineData("Paleta.Oscuro.xaml", ApplicationTheme.Dark)]
+    public void Cada_color_de_etiqueta_suave_se_lee_sobre_su_fondo(string paleta, ApplicationTheme tema)
+    {
+        var archivo = Path.Combine(RaizDelRepositorio(), "src", "CafManagerConection.App", "Themes", paleta);
+
+        var colores = PincelLiteral.Matches(File.ReadAllText(archivo))
+            .Where(m => m.Groups["clave"].Value.StartsWith("Icono", StringComparison.Ordinal))
+            .Select(m => (
+                Clave: m.Groups["clave"].Value,
+                Color: (Color)ColorConverter.ConvertFromString("#" + m.Groups["argb"].Value)))
+            .ToList();
+
+        var superficie = Colors.Transparent;
+
+        EnSta(() =>
+        {
+            RuntimeHelpers.RunClassConstructor(typeof(Application).TypeHandle);
+            superficie = (Color)new ThemesDictionary { Theme = tema }["SolidBackgroundFillColorSecondary"];
+        });
+
+        Assert.Equal(10, colores.Count);
+
+        foreach (var (clave, color) in colores)
+        {
+            var (fondo, texto) = Contraste.EtiquetaSuave(color, superficie);
+
+            Assert.True(
+                Contraste.Relacion(texto, fondo) >= Contraste.DelTextoDeEtiqueta,
+                $"{paleta}: {clave} da {Contraste.Relacion(texto, fondo):0.00} entre texto y fondo.");
+
+            Assert.NotEqual(superficie, fondo);
+        }
+    }
+
     /// <summary>Sobre un fondo claro se escribe en casi negro y sobre uno oscuro, en blanco.</summary>
     [Fact]
     public void El_texto_sobre_un_fondo_claro_es_oscuro_y_sobre_uno_oscuro_es_claro()

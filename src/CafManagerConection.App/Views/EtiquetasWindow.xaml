@@ -69,13 +69,11 @@
                                 <Border Padding="5,1" CornerRadius="3"
                                         VerticalAlignment="Center"
                                         MinWidth="34"
-                                        Background="{Binding Pincel}">
+                                        Background="{Binding Pincel, Converter={StaticResource FondoDeEtiqueta}}">
                                     <TextBlock Text="{Binding Codigo}"
                                                FontSize="10" FontWeight="SemiBold"
                                                HorizontalAlignment="Center"
-                                               Foreground="{Binding Background,
-                                                                    RelativeSource={RelativeSource AncestorType=Border},
-                                                                    Converter={StaticResource TextoSobreFondo}}" />
+                                               Foreground="{Binding Pincel, Converter={StaticResource TextoDeEtiqueta}}" />
                                 </Border>
 
                                 <TextBlock Text="{Binding Nombre}" Margin="8,0,0,0"
@@ -112,9 +110,7 @@
                             HorizontalAlignment="Left" MinWidth="34">
                         <TextBlock x:Name="_muestraTexto"
                                    FontSize="10" FontWeight="SemiBold"
-                                   HorizontalAlignment="Center"
-                                   Foreground="{Binding Background, ElementName=_muestra,
-                                                        Converter={StaticResource TextoSobreFondo}}" />
+                                   HorizontalAlignment="Center" />
                     </Border>
 
                     <TextBlock x:Name="_error" Foreground="{DynamicResource Destructivo}"

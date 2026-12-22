@@ -120,7 +120,7 @@ public partial class EtiquetasPanel : UserControl
         _bajar.IsEnabled = posicion >= 0 && posicion < _catalogo.Todas.Count - 1;
 
         _muestraTexto.Text = _codigo.Text.Length > 0 ? _codigo.Text : "—";
-        _muestra.Background = Pinceles.DeColor(_colorElegido);
+        (_muestra.Background, _muestraTexto.Foreground) = Pinceles.DeEtiqueta(Pinceles.DeColor(_colorElegido));
     }
 
     private int Posicion() =>

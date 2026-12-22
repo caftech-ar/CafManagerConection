@@ -657,9 +657,6 @@ public partial class MainWindow : Window, ISessionHost
     /// <summary>Título de cada pestaña, para el menú de sobra del modo con desplegable.</summary>
     private readonly Dictionary<TabItem, string> _titulosDePestana = [];
 
-    /// <summary>Ancho máximo del texto de una pestaña con título del servidor; más allá se recorta con puntos suspensivos.</summary>
-    private const double AnchoMaximoDeLaEtiquetaDePestana = 320;
-
     /// <summary>Construye la pestaña de una sesión y la muestra, sin conectarla.</summary>
     ISessionSurface ISessionHost.Create(Guid sessionId, ConnectionRecord connection)
     {
@@ -782,15 +779,12 @@ public partial class MainWindow : Window, ISessionHost
             ? vista.TituloRemoto
             : string.Empty;
 
-        var etiqueta = remoto.Length > 0 ? $"{titulo} — {remoto}" : titulo;
-
         fila.Children.Add(new TextBlock
         {
-            Text = esRapida ? $"⚡ {etiqueta}" : etiqueta,
+            Text = esRapida ? $"⚡ {titulo}" : titulo,
             ToolTip = remoto.Length > 0
-                ? etiqueta
+                ? remoto
                 : esRapida ? "Conexión rápida: no está guardada en el árbol" : null,
-            MaxWidth = remoto.Length > 0 ? AnchoMaximoDeLaEtiquetaDePestana : double.PositiveInfinity,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         });

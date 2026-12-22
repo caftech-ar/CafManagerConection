@@ -141,7 +141,7 @@ public sealed class AccionesDeBarraTests
     }
 
     [Fact]
-    public void Restablecer_no_toca_el_historial()
+    public void Restablecer_conserva_el_historial_y_suma_lo_que_habia_en_pantalla()
     {
         var (antes, despues) = EnSta(t =>
         {
@@ -151,7 +151,7 @@ public sealed class AccionesDeBarraTests
         });
 
         Assert.True(antes > 0);
-        Assert.Equal(antes, despues);
+        Assert.True(despues > antes, $"el historial pasó de {antes} a {despues} líneas.");
     }
 
     [Fact]

@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using CafManagerConection.App.Themes;
 
 namespace CafManagerConection.App.Panels;
 
@@ -74,6 +75,14 @@ public partial class PanelInventario : UserControl
     {
         _barra.Content = contenido;
         _barra.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Muestra sobre la tabla un aviso que el usuario tiene que ver antes de fiarse de lo que hay en ella.</summary>
+    /// <param name="texto">El aviso, con una línea por asunto; null o vacío lo oculta.</param>
+    protected void MostrarAviso(string? texto)
+    {
+        _avisoTexto.Text = texto ?? string.Empty;
+        _aviso.Visibility = string.IsNullOrWhiteSpace(texto) ? Visibility.Collapsed : Visibility.Visible;
     }
 
     protected void MostrarResumen(string texto)
@@ -232,8 +241,74 @@ public partial class PanelInventario : UserControl
         return texto;
     }
 
+    /// <summary>Marca el triángulo de plegar, para que el doble clic sobre él no haga lo de la fila.</summary>
+    private static readonly object MarcaDelPliegue = new();
+
+    /// <summary>El triángulo de plegar o desplegar de una plantilla de celda; vacío en las filas que no pliegan.</summary>
+    /// <param name="propiedad">La propiedad de la fila con la clave del icono del triángulo.</param>
+    /// <param name="alTocar">Lo que ocurre al tocarlo.</param>
+    /// <returns>La fábrica del triángulo, de 18 puntos de ancho.</returns>
+    protected static FrameworkElementFactory PliegueDeCelda(
+        string propiedad, System.Windows.Input.MouseButtonEventHandler alTocar)
+    {
+        var pliegue = new FrameworkElementFactory(typeof(Border));
+        pliegue.SetValue(Border.BackgroundProperty, System.Windows.Media.Brushes.Transparent);
+        pliegue.SetValue(FrameworkElement.WidthProperty, 18.0);
+        pliegue.SetValue(FrameworkElement.TagProperty, MarcaDelPliegue);
+        pliegue.SetValue(FrameworkElement.CursorProperty, System.Windows.Input.Cursors.Hand);
+        pliegue.AddHandler(UIElement.MouseLeftButtonDownEvent, alTocar);
+
+        var triangulo = new FrameworkElementFactory(typeof(IconoVectorial));
+        triangulo.SetValue(IconoVectorial.TamanoProperty, 12.0);
+        triangulo.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        triangulo.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
+        triangulo.SetBinding(IconoVectorial.ClaveProperty, new Binding(propiedad));
+        triangulo.SetResourceReference(IconoVectorial.PincelProperty, "TextoTenue");
+        pliegue.AppendChild(triangulo);
+
+        return pliegue;
+    }
+
+    /// <summary>Si el elemento está dentro del triángulo de plegar de una fila.</summary>
+    /// <param name="elemento">Donde cayó el clic.</param>
+    /// <returns>Verdadero si alguno de sus contenedores visuales, hasta la celda, es el triángulo.</returns>
+    protected static bool EsDelPliegue(DependencyObject? elemento)
+    {
+        for (var actual = elemento; actual is not null and not DataGridCell;
+             actual = System.Windows.Media.VisualTreeHelper.GetParent(actual))
+        {
+            if (actual is FrameworkElement { Tag: var marca } && ReferenceEquals(marca, MarcaDelPliegue))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Estilo de fila que pone las cabeceras en negrita sobre una franja, salvo cuando están elegidas.</summary>
+    /// <param name="propiedad">La propiedad booleana de la fila que dice si es cabecera.</param>
+    /// <returns>El estilo, basado en el de fila del tema.</returns>
+    protected Style EstiloDeCabeceras(string propiedad)
+    {
+        var estilo = new Style(typeof(DataGridRow), (Style)FindResource(typeof(DataGridRow)));
+
+        var cabecera = new DataTrigger { Binding = new Binding(propiedad), Value = true };
+        cabecera.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.SemiBold));
+        estilo.Triggers.Add(cabecera);
+
+        var franja = new MultiDataTrigger();
+        franja.Conditions.Add(new Condition(new Binding(propiedad), true));
+        franja.Conditions.Add(new Condition(
+            new Binding(nameof(DataGridRow.IsSelected)) { RelativeSource = RelativeSource.Self }, false));
+        franja.Setters.Add(new Setter(BackgroundProperty, new DynamicResourceExtension("Apagado")));
+        estilo.Triggers.Add(franja);
+
+        return estilo;
+    }
+
     /// <summary>Cuánto tarda en aparecer la ayuda emergente de un nombre o un botón, en milisegundos.</summary>
-    public const int DemoraDeLaAyuda = 200;
+    public const int DemoraDeLaAyuda = AyudaDeTextoRecortado.DemoraDeLaAyuda;
 
     /// <summary>Marca el texto de una celda de nombre, para medir si entra.</summary>
     private static readonly object MarcaDelNombre = new();
@@ -280,7 +355,7 @@ public partial class PanelInventario : UserControl
         var lineas = new List<string>();
 
         if (celda.Children.OfType<TextBlock>().FirstOrDefault(t => ReferenceEquals(t.Tag, MarcaDelNombre)) is { } texto
-            && NoEntra(texto))
+            && AyudaDeTextoRecortado.NoEntra(texto))
         {
             lineas.Add(texto.Text);
         }
@@ -297,25 +372,6 @@ public partial class PanelInventario : UserControl
         }
 
         celda.ToolTip = string.Join(Environment.NewLine, lineas);
-    }
-
-    /// <summary>Si el texto se recortó porque no entra en el lugar que tiene.</summary>
-    /// <param name="texto">El texto ya dibujado.</param>
-    /// <returns>Verdadero si el texto entero es más ancho que lo que se ve.</returns>
-    private static bool NoEntra(TextBlock texto)
-    {
-        var medido = new System.Windows.Media.FormattedText(
-            texto.Text,
-            System.Globalization.CultureInfo.CurrentCulture,
-            texto.FlowDirection,
-            new System.Windows.Media.Typeface(texto.FontFamily, texto.FontStyle, texto.FontWeight, texto.FontStretch),
-            texto.FontSize,
-            System.Windows.Media.Brushes.Black,
-            null,
-            System.Windows.Media.TextOptions.GetTextFormattingMode(texto),
-            System.Windows.Media.VisualTreeHelper.GetDpi(texto).PixelsPerDip);
-
-        return medido.WidthIncludingTrailingWhitespace > texto.ActualWidth + 0.5;
     }
 
     /// <summary>Estilo de celda que cambia el color del texto cuando se cumple una condición de la fila.</summary>

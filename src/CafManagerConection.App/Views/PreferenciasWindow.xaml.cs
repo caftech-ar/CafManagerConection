@@ -15,8 +15,8 @@ namespace CafManagerConection.App.Views;
 [SupportedOSPlatform("windows")]
 public partial class PreferenciasWindow : Window
 {
-    /// <summary>Una copia en la lista, con los textos ya armados.</summary>
-    public sealed record Fila(string Cuando, string Tamano, string Archivo);
+    /// <summary>Una copia en la lista, con los textos ya armados y el instante y los bytes crudos por los que se ordenan las columnas de fecha y de tamaño.</summary>
+    public sealed record Fila(string Cuando, string Tamano, string Archivo, DateTimeOffset Momento, long Bytes);
 
     /// <summary>Una credencial guardada. Nunca lleva el secreto: no hay campo donde ponerlo.</summary>
     public sealed record FilaCredencial(string Tipo, string Dueno, string Donde);
@@ -134,15 +134,17 @@ public partial class PreferenciasWindow : Window
         }
     }
 
-    /// <summary>La advertencia que va antes de quitar la clave maestra.</summary>
+    /// <summary>Pide con la confirmación destructiva de la aplicación, que deja Cancelar por defecto, si de verdad se quita la clave maestra.</summary>
+    /// <returns>Si el usuario confirmó quitarla.</returns>
     private bool ConfirmaQuitarLaClaveMaestra() =>
-        MessageBox.Show(
+        Dialogos.Confirmar(
+            this,
+            "Quitar la clave maestra",
             "Si quitás la clave maestra, tus contraseñas quedan guardadas en claro: cualquiera "
             + "que tenga el archivo de la base puede leerlas.\n\nSe descifran todas ahora mismo, "
             + "en una sola operación.",
             "Quitar la clave maestra",
-            MessageBoxButton.OKCancel,
-            MessageBoxImage.Warning) == MessageBoxResult.OK;
+            destructivo: true);
 
     // Una referencia siempre resuelve: sale de una fila que existe. La credencial huerfana dejo
     // de poder existir al mudarse el secreto a la fila que lo usa.
@@ -174,12 +176,16 @@ public partial class PreferenciasWindow : Window
         };
     }
 
+    /// <summary>Muestra las copias en la grilla, con el instante y los bytes crudos para ordenar por fecha y por tamaño.</summary>
+    /// <param name="copias">Las copias que hay en la carpeta.</param>
     private void MostrarCopias(IReadOnlyList<CopiaDeSeguridad> copias) =>
         _copias.ItemsSource = copias
             .Select(c => new Fila(
                 c.Momento.ToLocalTime().ToString("dd/MM/yyyy HH:mm"),
                 Tamano(c.Bytes),
-                Path.GetFileName(c.Ruta)))
+                Path.GetFileName(c.Ruta),
+                c.Momento,
+                c.Bytes))
             .ToList();
 
     private static string Tamano(long bytes) => bytes switch
@@ -404,14 +410,25 @@ public partial class PreferenciasWindow : Window
         _botonBloquear.IsEnabled = conClave && _root.Vault.EstaAbierto;
     }
 
-    private async void AlCambiarClaveMaestra(object sender, RoutedEventArgs e)
+    /// <summary>Abre la ventana de clave maestra para ponerla, cambiarla o quitarla.</summary>
+    /// <param name="sender">El botón de la clave maestra.</param>
+    /// <param name="e">Datos del clic, que acá no se usan.</param>
+    private async void AlCambiarClaveMaestra(object sender, RoutedEventArgs e) =>
+        await CambiarClaveMaestraAsync(rechazo: null).ConfigureAwait(true);
+
+    /// <summary>Pide la clave maestra y la aplica; si la actual no es correcta, vuelve a pedirla diciéndolo en la ventana.</summary>
+    /// <param name="rechazo">Por qué se vuelve a pedir, o null la primera vez.</param>
+    private async Task CambiarClaveMaestraAsync(string? rechazo)
     {
         try
         {
             var conClave = _root.Vault.PideClaveMaestra;
 
             var ventana = new ClaveMaestraWindow(
-                conClave ? ModoDeClaveMaestra.Cambiar : ModoDeClaveMaestra.Crear) { Owner = this };
+                conClave ? ModoDeClaveMaestra.Cambiar : ModoDeClaveMaestra.Crear, rechazo)
+            {
+                Owner = this,
+            };
 
             var acepto = ventana.ShowDialog() == true;
 
@@ -424,16 +441,20 @@ public partial class PreferenciasWindow : Window
 
             if (!acepto && !ConfirmaQuitarLaClaveMaestra())
             {
+                Array.Clear(ventana.ClaveActual ?? []);
                 return;
             }
 
             var actual = ventana.ClaveActual ?? [];
             var nueva = acepto ? ventana.Clave ?? [] : [];
+            var incorrecta = false;
 
             try
             {
                 var hecho = await _root.Vault.DefinirClaveMaestraAsync(actual, nueva)
                     .ConfigureAwait(true);
+
+                incorrecta = !hecho;
 
                 _estado.Text = hecho
                     ? nueva.Length == 0
@@ -448,6 +469,13 @@ public partial class PreferenciasWindow : Window
             }
 
             RefrescarEstadoDelVault();
+
+            if (incorrecta)
+            {
+                await CambiarClaveMaestraAsync(
+                    ClaveMaestraWindow.MotivoDeClaveIncorrecta(ModoDeClaveMaestra.Cambiar))
+                    .ConfigureAwait(true);
+            }
         }
         catch (Exception ex)
         {
@@ -512,6 +540,7 @@ public partial class PreferenciasWindow : Window
             : AppTheme.Light;
 
         Temas.Aplicar(tema);
+        AjustarLogoDeAcercaDe();
         await _root.AppSettings.SetThemeAsync(tema).ConfigureAwait(true);
     }
 
@@ -601,6 +630,9 @@ public partial class PreferenciasWindow : Window
         }
     }
 
+    /// <summary>Guarda las preferencias del terminal y acota a su máximo el historial escrito.</summary>
+    /// <param name="sender">La caja de texto o el control que cambió.</param>
+    /// <param name="e">Los datos del cambio de texto.</param>
     private async void AlCambiarTerminal(object sender, TextChangedEventArgs e)
     {
         if (_cargando)
@@ -612,12 +644,32 @@ public partial class PreferenciasWindow : Window
             ? t
             : _terminalPrefs.FontSize;
 
-        var historial = int.TryParse(_terminalHistorial.Text, out var h) && h > 0
-            ? h
-            : _terminalPrefs.ScrollbackLines;
+        var historial = _terminalPrefs.ScrollbackLines;
+
+        if (System.Numerics.BigInteger.TryParse(_terminalHistorial.Text, out var pedido) && pedido > 0)
+        {
+            historial = (int)System.Numerics.BigInteger.Min(pedido, TerminalPreferences.MaximoDeHistorial);
+
+            if (pedido > historial)
+            {
+                MostrarHistorialAcotado(historial);
+            }
+        }
 
         _terminalPrefs = _terminalPrefs with { FontSize = tamano, ScrollbackLines = historial };
         await _root.AppSettings.SaveTerminalPreferencesAsync(_terminalPrefs).ConfigureAwait(true);
+    }
+
+    /// <summary>Deja en la caja del historial el valor acotado, sin que el cambio de texto vuelva a guardarse.</summary>
+    /// <param name="historial">Las líneas que quedaron.</param>
+    private void MostrarHistorialAcotado(int historial)
+    {
+        var cargando = _cargando;
+
+        _cargando = true;
+        _terminalHistorial.Text = historial.ToString(System.Globalization.CultureInfo.CurrentCulture);
+        _terminalHistorial.CaretIndex = _terminalHistorial.Text.Length;
+        _cargando = cargando;
     }
 
     /// <summary>Las tipografías instaladas, con las que sirven para un terminal arriba.</summary>
@@ -682,6 +734,12 @@ public partial class PreferenciasWindow : Window
         _acercaNombre.Text = "CafManagerConection";
         _acercaVersion.Text = $"Versión {VersionDeLaAplicacion.Corta}";
 
+        AjustarLogoDeAcercaDe();
+    }
+
+    /// <summary>Elige cuál de las dos versiones del logo se muestra en Acerca de, según el tema vigente.</summary>
+    private void AjustarLogoDeAcercaDe()
+    {
         // El logo azul marino sobre fondo oscuro da 1,09 a 1 de contraste; el mínimo legible es 3 a 1.
         var oscuro = Temas.EsOscuro;
 

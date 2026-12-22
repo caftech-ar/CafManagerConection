@@ -53,6 +53,7 @@
                                             Width="2*" />
                         <DataGridTextColumn Header="Cuándo"
                                             Binding="{Binding Cuando}"
+                                            SortMemberPath="Momento"
                                             Width="Auto" />
                         <DataGridTemplateColumn Header="Resultado" Width="Auto">
                             <DataGridTemplateColumn.CellTemplate>
@@ -70,6 +71,7 @@
                         </DataGridTemplateColumn>
                         <DataGridTextColumn Header="Duración"
                                             Binding="{Binding Duracion}"
+                                            SortMemberPath="Segundos"
                                             Width="Auto" />
                         <DataGridTextColumn Header="Detalle"
                                             Binding="{Binding Detalle}"

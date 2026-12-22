@@ -31,15 +31,20 @@ public partial class ConflictWindow : Window
         DialogResult = true;
     }
 
-    /// <summary>Devuelve la decisión y si hay que aplicarla al resto de la cola.</summary>
-    public static (ConflictResolution Resolution, bool ApplyToAll) Preguntar(
+    /// <summary>Pregunta qué hacer con el archivo en conflicto.</summary>
+    /// <param name="owner">Ventana sobre la que se abre.</param>
+    /// <param name="nombre">Nombre del archivo que ya existe en el destino.</param>
+    /// <returns>La decisión y si se aplica al resto de la cola, o null si se canceló con Cancelar, Esc o la X.</returns>
+    public static (ConflictResolution Resolution, bool ApplyToAll)? Preguntar(
         Window owner, string nombre)
     {
         var ventana = new ConflictWindow(nombre) { Owner = owner };
-        var aceptado = ventana.ShowDialog() == true;
 
-        return aceptado
-            ? (ventana._decision, ventana._paraTodos.IsChecked == true)
-            : (ConflictResolution.Skip, true);
+        if (ventana.ShowDialog() != true)
+        {
+            return null;
+        }
+
+        return (ventana._decision, ventana._paraTodos.IsChecked == true);
     }
 }

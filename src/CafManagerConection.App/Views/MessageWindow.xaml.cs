@@ -7,8 +7,20 @@ namespace CafManagerConection.App.Views;
 [SupportedOSPlatform("windows")]
 public partial class MessageWindow : Window
 {
+    /// <summary>Arma el diálogo con el mensaje en un área que se desplaza y se puede seleccionar y copiar.</summary>
+    /// <param name="titulo">Título de la ventana.</param>
+    /// <param name="mensaje">El texto, que puede ser largo.</param>
+    /// <param name="aceptar">Texto del botón que acepta.</param>
+    /// <param name="cancelar">Texto del botón que cancela, o null si es un aviso con un solo botón.</param>
+    /// <param name="destructivo">Si confirmar borra o descarta algo; entonces Enter cancela y el botón que confirma lleva el estilo destructivo.</param>
+    /// <param name="advertencia">Si el aviso es una advertencia y se muestra con su icono.</param>
     private MessageWindow(
-        string titulo, string mensaje, string aceptar, string? cancelar, bool destructivo)
+        string titulo,
+        string mensaje,
+        string aceptar,
+        string? cancelar,
+        bool destructivo,
+        bool advertencia = false)
     {
         InitializeComponent();
 
@@ -16,11 +28,22 @@ public partial class MessageWindow : Window
         _mensaje.Text = mensaje;
         _primario.Content = aceptar;
 
+        if (advertencia)
+        {
+            _icono.Visibility = Visibility.Visible;
+        }
+
+        if (destructivo)
+        {
+            _primario.Style = (Style)FindResource("BotonDestructivo");
+        }
+
         if (cancelar is null)
         {
             _secundario.Visibility = Visibility.Collapsed;
             _primario.IsDefault = true;
             _primario.IsCancel = true;
+            Loaded += (_, _) => _primario.Focus();
             return;
         }
 
@@ -61,9 +84,28 @@ public partial class MessageWindow : Window
         return ventana.ShowDialog() == true;
     }
 
+    /// <summary>Muestra un aviso informativo con un solo botón.</summary>
+    /// <param name="owner">Ventana sobre la que se abre.</param>
+    /// <param name="titulo">Título de la ventana.</param>
+    /// <param name="mensaje">Lo que se informa.</param>
     public static void Avisar(Window owner, string titulo, string mensaje)
     {
         var ventana = new MessageWindow(titulo, mensaje, "Entendido", null, destructivo: false)
+        {
+            Owner = owner,
+        };
+
+        ventana.ShowDialog();
+    }
+
+    /// <summary>Muestra una advertencia con su icono y un solo botón.</summary>
+    /// <param name="owner">Ventana sobre la que se abre.</param>
+    /// <param name="titulo">Título de la ventana.</param>
+    /// <param name="mensaje">Lo que se advierte.</param>
+    public static void Advertir(Window owner, string titulo, string mensaje)
+    {
+        var ventana = new MessageWindow(
+            titulo, mensaje, "Entendido", null, destructivo: false, advertencia: true)
         {
             Owner = owner,
         };

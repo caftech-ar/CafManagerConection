@@ -23,6 +23,15 @@ public static class Temas
     /// <summary>Indica si la preferencia aplicada se ve oscura.</summary>
     public static bool EsOscuro => Resolver(Actual);
 
+    /// <summary>Se dispara al terminar <see cref="Aplicar"/>, cuando las paletas nuevas ya están en los recursos de la aplicación.</summary>
+    public static event Action? TemaAplicado;
+
+    /// <summary>Si el último tema aplicado se ve oscuro.</summary>
+    private static bool _oscuroAplicado;
+
+    /// <summary>El manejador enganchado a los cambios de preferencias de Windows, o null si no se escucha.</summary>
+    private static UserPreferenceChangedEventHandler? _escuchaDeWindows;
+
     /// <summary>Resuelve una preferencia a claro u oscuro concreto.</summary>
     /// <param name="tema">Preferencia a resolver.</param>
     /// <returns>Verdadero si se ve oscura.</returns>
@@ -38,8 +47,9 @@ public static class Temas
     public static void Aplicar(AppTheme tema)
     {
         Actual = tema;
+        _oscuroAplicado = Resolver(tema);
 
-        var temaDeWpfUi = Resolver(tema) ? ApplicationTheme.Dark : ApplicationTheme.Light;
+        var temaDeWpfUi = _oscuroAplicado ? ApplicationTheme.Dark : ApplicationTheme.Light;
 
         ReemplazarPaleta(new ThemesDictionary { Theme = temaDeWpfUi }, d => d is ThemesDictionary);
 
@@ -65,6 +75,8 @@ public static class Temas
         {
             AplicarBarraDeTitulo(ventana);
         }
+
+        TemaAplicado?.Invoke();
     }
 
     /// <summary>Pone <paramref name="nueva"/> en el lugar del diccionario que cumple <paramref name="esLaAnterior"/>, o al final si no hay ninguno.</summary>
@@ -177,6 +189,70 @@ public static class Temas
         AppTheme.Dark => "☾",
         _ => "◐",
     };
+
+    /// <summary>Texto de ayuda del botón del tema: dice cuál está activo y que un clic lo cambia.</summary>
+    /// <param name="tema">Preferencia aplicada.</param>
+    /// <param name="oscuro">Si lo que se ve es oscuro; sólo cuenta cuando la preferencia acompaña a Windows.</param>
+    /// <returns>El texto de la ayuda.</returns>
+    public static string Ayuda(AppTheme tema, bool oscuro) => tema switch
+    {
+        AppTheme.Light => "Tema: claro. Un clic lo cambia.",
+        AppTheme.Dark => "Tema: oscuro. Un clic lo cambia.",
+        _ => $"Tema: acompañar a Windows (ahora {(oscuro ? "oscuro" : "claro")}). Un clic lo cambia.",
+    };
+
+    /// <summary>Dice si un cambio de preferencias de Windows obliga a reaplicar el tema.</summary>
+    /// <param name="preferencia">Preferencia aplicada en la aplicación.</param>
+    /// <param name="categoria">Categoría del cambio que avisó Windows.</param>
+    /// <param name="oscuroAplicado">Si lo que se ve ahora en la aplicación es oscuro.</param>
+    /// <param name="windowsOscuro">Si Windows está ahora en modo oscuro.</param>
+    /// <returns>Verdadero sólo si la preferencia acompaña a Windows, el cambio es general y el modo de Windows difiere del aplicado.</returns>
+    public static bool DebeReaplicar(
+        AppTheme preferencia, UserPreferenceCategory categoria, bool oscuroAplicado, bool windowsOscuro) =>
+        preferencia == AppTheme.System
+        && categoria == UserPreferenceCategory.General
+        && oscuroAplicado != windowsOscuro;
+
+    /// <summary>Empieza a reaplicar el tema cuando Windows cambia su modo, devolviendo la ejecución al hilo de la interfaz. No hace nada si ya está escuchando.</summary>
+    public static void EscucharACambiosDeWindows()
+    {
+        if (_escuchaDeWindows is not null)
+        {
+            return;
+        }
+
+        var despachador = Application.Current.Dispatcher;
+
+        _escuchaDeWindows = (_, e) =>
+        {
+            var categoria = e.Category;
+            despachador.BeginInvoke(new Action(() => ReaplicarAlCambiarWindows(categoria)));
+        };
+
+        SystemEvents.UserPreferenceChanged += _escuchaDeWindows;
+    }
+
+    /// <summary>Deja de escuchar los cambios de modo de Windows.</summary>
+    public static void DejarDeEscucharACambiosDeWindows()
+    {
+        if (_escuchaDeWindows is null)
+        {
+            return;
+        }
+
+        SystemEvents.UserPreferenceChanged -= _escuchaDeWindows;
+        _escuchaDeWindows = null;
+    }
+
+    /// <summary>Reaplica la preferencia vigente si el cambio de Windows modificó el modo que debe verse.</summary>
+    /// <param name="categoria">Categoría del cambio que avisó Windows.</param>
+    private static void ReaplicarAlCambiarWindows(UserPreferenceCategory categoria)
+    {
+        if (DebeReaplicar(Actual, categoria, _oscuroAplicado, WindowsPrefiereOscuro()))
+        {
+            Aplicar(Actual);
+        }
+    }
 
     /// <summary>Lee si Windows tiene elegido el modo oscuro para las aplicaciones.</summary>
     /// <returns>Verdadero si lo tiene; falso también si no se puede leer.</returns>

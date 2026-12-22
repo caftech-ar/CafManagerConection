@@ -32,13 +32,16 @@
                             CornerRadius="3" VerticalAlignment="Center"
                             Background="{DynamicResource Seleccion}"
                             Visibility="Collapsed">
-                        <TextBlock x:Name="_salud" FontSize="11" FontWeight="SemiBold" />
+                        <TextBlock x:Name="_salud" FontSize="11" FontWeight="SemiBold"
+                                   Foreground="{Binding Background, ElementName=_marcaSalud,
+                                                        Converter={StaticResource TextoSobreFondo}}" />
                     </Border>
                 </StackPanel>
 
                 <TextBlock x:Name="_imagen" Style="{StaticResource Tenue}"
                            FontFamily="{StaticResource FuenteMono}"
-                           Margin="17,6,0,0" TextTrimming="CharacterEllipsis" />
+                           Margin="17,6,0,0" TextTrimming="CharacterEllipsis"
+                           temas:AyudaDeTextoRecortado.Activa="True" />
 
                 <UniformGrid x:Name="_metricas" Rows="1" Margin="17,14,0,0" />
             </StackPanel>
@@ -120,11 +123,6 @@
                                     <TextBlock x:Name="_cuentaLineas" Style="{StaticResource Tenue}"
                                                Foreground="{DynamicResource TextoConsolaTenue}"
                                                Margin="8,0,0,0" VerticalAlignment="Center" />
-
-                                    <Ellipse x:Name="_puntoEnVivo" Width="6" Height="6"
-                                             Margin="8,0,0,0" VerticalAlignment="Center"
-                                             Fill="{DynamicResource ConsolaOk}"
-                                             Visibility="Collapsed" />
                                 </StackPanel>
 
                                 <Button x:Name="_forzarRegistro" Grid.Column="2"
@@ -137,7 +135,9 @@
                                 <Button x:Name="_seguir" Grid.Column="3"
                                         Content="Seguir en vivo"
                                         Style="{StaticResource BotonConsola}"
-                                        Height="24" Padding="12,0" Click="AlSeguir" />
+                                        Height="24" Padding="12,0"
+                                        ToolTip="Abrir el registro en vivo en una ventana aparte, con búsqueda, filtros y copia"
+                                        Click="AlSeguir" />
                             </Grid>
 
                             <TextBlock x:Name="_monitoreado"
@@ -145,7 +145,8 @@
                                        FontSize="{StaticResource CuerpoChico}"
                                        Foreground="{DynamicResource TextoConsolaTenue}"
                                        Margin="22,5,0,0"
-                                       TextTrimming="CharacterEllipsis" />
+                                       TextTrimming="CharacterEllipsis"
+                                       temas:AyudaDeTextoRecortado.Activa="True" />
                         </StackPanel>
                     </Border>
 
@@ -191,12 +192,20 @@
                         Style="{StaticResource BotonSecundario}"
                         MinWidth="100" Margin="8,0,0,0"
                         Visibility="Collapsed" Click="AlIniciar" />
+
+                <Button x:Name="_entrar" Content="Entrar…"
+                        temas:BotonConIcono.Clave="{x:Static temas:IconosDeLaInterfaz.Ssh}"
+                        Style="{StaticResource BotonSecundario}"
+                        MinWidth="100" Margin="8,0,0,0"
+                        ToolTip="Escribe en el terminal de la sesión el comando para abrir un shell dentro del contenedor, sin ejecutarlo."
+                        Visibility="Collapsed" Click="AlEntrar" />
             </StackPanel>
 
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <TextBlock x:Name="_estado" Style="{StaticResource Tenue}"
                            VerticalAlignment="Center" Margin="0,0,12,0"
-                           TextTrimming="CharacterEllipsis" MaxWidth="320" />
+                           TextWrapping="Wrap" MaxWidth="320" MaxHeight="64"
+                           temas:AyudaDeTextoRecortado.Activa="True" />
 
                 <Button temas:BotonConIcono.Clave="{x:Static temas:IconosDeLaInterfaz.Refrescar}"
                         Style="{StaticResource BotonSecundario}"

@@ -538,11 +538,12 @@ public sealed class RdpSession : IDisposable
         };
     }
 
+    /// <summary>Pide al control el cierre ordenado si está conectado o negociando y deja la sesión en estado desconectado.</summary>
     public void Disconnect()
     {
         try
         {
-            if (_host is { } host && host.Get<int>("Connected") != 0)
+            if (_host is { } host && host.Get<short>("Connected") != 0)
             {
                 host.Invoke("Disconnect");
             }

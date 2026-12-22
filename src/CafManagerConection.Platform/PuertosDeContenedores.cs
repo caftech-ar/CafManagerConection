@@ -1,11 +1,15 @@
 namespace CafManagerConection.Platform;
 
 // docker-proxy es dueño de la mitad de los puertos y no dice cuál de los contenedores lo abrió.
+/// <summary>Relaciona los puertos de la tabla de sockets con los contenedores que los publican.</summary>
 public static class PuertosDeContenedores
 {
     // ss corta los nombres según la versión, así que se compara por prefijo: en un servidor ARM apareció como docker-pr.
     private static readonly string[] Reenviadores = ["docker-proxy", "docker-pr", "rootlesskit"];
 
+    /// <summary>Si un proceso es el reenviador de puertos de Docker.</summary>
+    /// <param name="proceso">El nombre del proceso según la tabla de sockets; puede ser nulo.</param>
+    /// <returns>Verdadero si es <c>docker-proxy</c> o equivalente.</returns>
     public static bool EsReenviadorDeDocker(string? proceso) =>
         proceso is { Length: > 0 } nombre
         && Reenviadores.Any(r =>
@@ -14,6 +18,22 @@ public static class PuertosDeContenedores
             // Mínimo de 8: sin él un proceso llamado «d» o «do» pasaría por docker-proxy.
             || (nombre.Length >= 8 && r.StartsWith(nombre, StringComparison.OrdinalIgnoreCase)));
 
+    /// <summary>Nombre del contenedor que publica el puerto de una fila, sólo si el dueño del puerto es el reenviador de Docker.</summary>
+    /// <param name="proceso">Proceso dueño del puerto según la tabla de sockets; puede ser nulo.</param>
+    /// <param name="puerto">Puerto de la fila.</param>
+    /// <param name="contenedoresPorPuerto">Mapa de puertos del servidor a nombre de contenedor.</param>
+    /// <returns>El nombre del contenedor, o nulo si el proceso no es un reenviador o el puerto no está en el mapa.</returns>
+    public static string? ContenedorDeLaFila(
+        string? proceso,
+        int puerto,
+        IReadOnlyDictionary<int, string> contenedoresPorPuerto) =>
+        EsReenviadorDeDocker(proceso) && contenedoresPorPuerto.TryGetValue(puerto, out var nombre)
+            ? nombre
+            : null;
+
+    /// <summary>El nombre del contenedor que publica cada puerto del servidor.</summary>
+    /// <param name="contenedores">Los contenedores con sus puertos publicados.</param>
+    /// <returns>El mapa de puerto a nombre; si varios lo publican, prevalece uno que esté corriendo.</returns>
     public static IReadOnlyDictionary<int, string> PorPuertoDelServidor(
         IEnumerable<ContainerInfo> contenedores)
     {

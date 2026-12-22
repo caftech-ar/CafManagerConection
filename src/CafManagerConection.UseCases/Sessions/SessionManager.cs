@@ -23,6 +23,9 @@ public sealed class SessionManager
 
         public DateTimeOffset Inicio { get; } = inicio;
 
+        /// <summary>Hora de la primera vez que la sesión llegó a Conectado; desde ahí se mide la duración.</summary>
+        public DateTimeOffset? ConectadaEn { get; set; }
+
         public bool LlegoAConectar { get; set; }
 
         public SessionFailure? UltimoFallo { get; set; }
@@ -114,6 +117,8 @@ public sealed class SessionManager
             if (cambio.State == SessionState.Connected)
             {
                 seguimiento.LlegoAConectar = true;
+                seguimiento.ConectadaEn ??= _reloj.GetUtcNow();
+                seguimiento.Anotada = false;
             }
 
             if (cambio.Failure is not null)
@@ -133,7 +138,8 @@ public sealed class SessionManager
 
         if (!seguimiento.LlegoAConectar && sesion.State == SessionState.Error)
         {
-            await Anotar(seguimiento, ConnectionOutcome.Failed, null).ConfigureAwait(false);
+            await Anotar(seguimiento, ConnectionOutcome.Failed, null, seguimiento.Inicio)
+                .ConfigureAwait(false);
         }
 
         return new OperationResult<Guid>(true, idSesion, null);
@@ -222,6 +228,9 @@ public sealed class SessionManager
         }
     }
 
+    /// <summary>Anota en el historial el resultado final de la sesión que se cierra, salvo que ya esté anotado.</summary>
+    /// <param name="seguimiento">Seguimiento de la sesión cerrada.</param>
+    /// <returns>Tarea que termina cuando la entrada quedó escrita.</returns>
     private Task AnotarElCierre(Seguimiento seguimiento)
     {
         if (seguimiento.Anotada)
@@ -231,14 +240,17 @@ public sealed class SessionManager
 
         if (seguimiento.LlegoAConectar)
         {
-            var duracion = _reloj.GetUtcNow() - seguimiento.Inicio;
-            return Anotar(seguimiento, ConnectionOutcome.Success, (int)duracion.TotalSeconds);
+            var conectadaEn = seguimiento.ConectadaEn ?? seguimiento.Inicio;
+            var duracion = _reloj.GetUtcNow() - conectadaEn;
+            return Anotar(
+                seguimiento, ConnectionOutcome.Success, (int)duracion.TotalSeconds, conectadaEn);
         }
 
         return Anotar(
             seguimiento,
             seguimiento.UltimoFallo is null ? ConnectionOutcome.Cancelled : ConnectionOutcome.Failed,
-            null);
+            null,
+            seguimiento.Inicio);
     }
 
     /// <summary>El motivo acompaña sólo a un resultado fallido: una sesión que conectó y después se cayó no es una falla, y una falla sin motivo no dice nada.</summary>
@@ -248,7 +260,14 @@ public sealed class SessionManager
             ? seguimiento.UltimoFallo?.Reason ?? SessionFailureReason.Other
             : null;
 
-    private async Task Anotar(Seguimiento seguimiento, ConnectionOutcome resultado, int? segundos)
+    /// <summary>Escribe una entrada del historial de conexiones y marca el seguimiento como anotado.</summary>
+    /// <param name="seguimiento">Seguimiento de la sesión anotada.</param>
+    /// <param name="resultado">Resultado del intento.</param>
+    /// <param name="segundos">Duración en segundos, sólo para los intentos que conectaron.</param>
+    /// <param name="intentoEn">Hora que queda como momento del intento.</param>
+    /// <returns>Tarea que termina cuando la entrada quedó escrita; un fallo del historial se registra y no se propaga.</returns>
+    private async Task Anotar(
+        Seguimiento seguimiento, ConnectionOutcome resultado, int? segundos, DateTimeOffset intentoEn)
     {
         seguimiento.Anotada = true;
 
@@ -262,7 +281,7 @@ public sealed class SessionManager
             await _historial.AddAsync(new ConnectionHistoryEntry(
                 Guid.NewGuid(),
                 seguimiento.Conexion,
-                seguimiento.Inicio,
+                intentoEn,
                 resultado,
                 MotivoDe(seguimiento, resultado),
                 segundos)).ConfigureAwait(false);

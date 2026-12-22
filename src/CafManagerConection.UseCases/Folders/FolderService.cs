@@ -163,39 +163,41 @@ public sealed class FolderService
         return OperationResult.Ok();
     }
 
-    /// <summary>Guarda los ajustes heredables de la carpeta.</summary>
-    /// <exception cref="ArgumentOutOfRangeException">Un puerto o el keep-alive caen fuera de rango.</exception>
-    public async Task UpdateSettingsAsync(Folder folder, CancellationToken ct = default)
+    /// <summary>Guarda los ajustes heredables de la carpeta si sus puertos y el keep-alive están en rango.</summary>
+    /// <param name="folder">La carpeta con los ajustes nuevos.</param>
+    /// <param name="ct">Cancela la operación.</param>
+    /// <returns>Éxito, o el motivo en español si un puerto o el keep-alive caen fuera de rango.</returns>
+    /// <exception cref="ArgumentNullException">Si <paramref name="folder"/> es nula.</exception>
+    public async Task<OperationResult> UpdateSettingsAsync(Folder folder, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(folder);
-        ExigirAjustesAdmisibles(folder.Settings);
+
+        if (MensajeDeAjustesInadmisibles(folder.Settings) is { } motivo)
+        {
+            return OperationResult.Fail(motivo);
+        }
 
         await _folders.UpdateAsync(folder, ct).ConfigureAwait(false);
+        return OperationResult.Ok();
     }
 
-    // Sin esto, el CHECK del esquema llega como una SqliteException cruda y la ventana de carpeta
-    // sólo puede decir «no se pudo guardar».
-    private static void ExigirAjustesAdmisibles(FolderSettings ajustes)
+    /// <summary>Busca el primer ajuste fuera de rango, que el CHECK del esquema rechazaría con un error técnico.</summary>
+    /// <param name="ajustes">Los ajustes a revisar.</param>
+    /// <returns>El motivo en español, o null si todos están en rango.</returns>
+    private static string? MensajeDeAjustesInadmisibles(FolderSettings ajustes)
     {
         foreach (var protocolo in new[] { Protocol.Rdp, Protocol.Ssh, Protocol.Web })
         {
             if (!Limites.PuertoAdmisible(ajustes.PuertoDe(protocolo)))
             {
-                throw new ArgumentOutOfRangeException(
-                    nameof(ajustes),
-                    ajustes.PuertoDe(protocolo),
-                    $"El puerto de {protocolo} debe estar entre {Limites.PuertoMinimo} y "
-                    + $"{Limites.PuertoMaximo}.");
+                return $"El puerto de {protocolo} debe estar entre {Limites.PuertoMinimo} y "
+                    + $"{Limites.PuertoMaximo}.";
             }
         }
 
-        if (!Limites.KeepAliveAdmisible(ajustes.SshKeepAliveSeconds))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(ajustes),
-                ajustes.SshKeepAliveSeconds,
-                ConnectionValidator.MensajeDeKeepAlive);
-        }
+        return Limites.KeepAliveAdmisible(ajustes.SshKeepAliveSeconds)
+            ? null
+            : ConnectionValidator.MensajeDeKeepAlive;
     }
 
     // Cuántas conexiones descendientes cambian de valor efectivo con estos ajustes.

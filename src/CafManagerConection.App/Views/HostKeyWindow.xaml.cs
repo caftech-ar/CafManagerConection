@@ -7,6 +7,10 @@ namespace CafManagerConection.App.Views;
 [SupportedOSPlatform("windows")]
 public partial class HostKeyWindow : Window
 {
+    /// <summary>Arma el diálogo de huella de host, con Cancelar como único botón por defecto tanto para un servidor nuevo como para una clave cambiada.</summary>
+    /// <param name="host">El servidor al que se conecta.</param>
+    /// <param name="fingerprint">La huella que presenta el servidor.</param>
+    /// <param name="conocido">La huella aceptada antes, o null si el servidor es nuevo.</param>
     public HostKeyWindow(string host, string fingerprint, string? conocido)
     {
         InitializeComponent();
@@ -42,7 +46,6 @@ public partial class HostKeyWindow : Window
                 + Environment.NewLine + Environment.NewLine
                 + "Verificá que el fingerprint coincida con el del servidor antes de aceptar.";
 
-            _aceptar.IsDefault = true;
             _recordar.IsChecked = true;
         }
     }

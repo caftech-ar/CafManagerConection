@@ -3,15 +3,27 @@ using CafManagerConection.UseCases.Abstractions;
 
 namespace CafManagerConection.Platform;
 
+/// <summary>El resultado de una consulta al servidor: el valor o el error.</summary>
+/// <typeparam name="T">El tipo del valor consultado.</typeparam>
+/// <param name="Success">Si la consulta salió bien.</param>
+/// <param name="Value">El valor; sólo vale si salió bien.</param>
+/// <param name="Error">El motivo si falló.</param>
 public sealed record InventoryResult<T>(bool Success, T? Value, string? Error)
 {
+    /// <summary>Un resultado exitoso.</summary>
+    /// <param name="value">El valor consultado.</param>
+    /// <returns>El resultado con el valor.</returns>
     public static InventoryResult<T> Ok(T value) => new(true, value, null);
 
+    /// <summary>Un resultado fallido.</summary>
+    /// <param name="error">El motivo del fallo.</param>
+    /// <returns>El resultado con el error.</returns>
     public static InventoryResult<T> Fail(string error) => new(false, default, error);
 }
 
 // Sólo lectura: no hay ningún método que escriba. Se consulta al abrir el panel y con el botón, nunca en bucle.
-public sealed class PlatformInventory
+/// <summary>Consulta de sólo lectura de lo que corre en un servidor: Docker, nginx, supervisord y puertos.</summary>
+public sealed partial class PlatformInventory
 {
     private const string Marca = "###CMC###";
 
@@ -20,6 +32,11 @@ public sealed class PlatformInventory
     private readonly IAppLogger? _logger;
     private readonly Guid _conexion;
 
+    /// <summary>Inventario de un servidor.</summary>
+    /// <param name="runner">Ejecuta los comandos, con reintento por sudo.</param>
+    /// <param name="timeoutSeconds">Tiempo límite de cada comando.</param>
+    /// <param name="logger">Registro de las acciones; null para no registrar.</param>
+    /// <param name="connectionId">La conexión a la que se atribuyen las acciones en el registro.</param>
     public PlatformInventory(
         IEjecutorConPrivilegios runner,
         int timeoutSeconds = 10,
@@ -72,14 +89,50 @@ public sealed class PlatformInventory
             echo "cmc:docker=ok"
         fi
 
-        if ! command -v nginx >/dev/null 2>&1; then
-            echo "cmc:nginx=no"
-        elif ! pgrep -x nginx >/dev/null 2>&1; then
-            echo "cmc:nginx=parado"
-        else
+        # Los procesos de un contenedor se ven desde el host: el cgroup dice de quien es cada uno.
+        maestro=""
+
+        for pid in $(pgrep -x nginx 2>/dev/null); do
+            if ! grep -qE 'docker|containerd|kubepods|libpod|crio|lxc' "/proc/$pid/cgroup" 2>/dev/null; then
+                maestro="$pid"
+                break
+            fi
+        done
+
+        nginxbin=""
+        nginxconf=""
+
+        if [ -n "$maestro" ]; then
+            titulo=$(tr '\0' ' ' < "/proc/$maestro/cmdline" 2>/dev/null)
+            nginxbin=$(readlink "/proc/$maestro/exe" 2>/dev/null)
+
+            if [ -z "$nginxbin" ]; then
+                nginxbin=$(printf '%s\n' "$titulo" | sed -n 's/^nginx: master process \([^ ]*\).*/\1/p')
+            fi
+
+            case "$nginxbin" in
+                /*) [ -x "$nginxbin" ] || nginxbin="" ;;
+                *) nginxbin="" ;;
+            esac
+
+            nginxconf=$(printf '%s\n' "$titulo" | sed -n 's/.* -c \([^ ][^ ]*\).*/\1/p')
+
+            case "$nginxconf" in
+                /*) ;;
+                *) nginxconf="" ;;
+            esac
+        fi
+
+        if [ -n "$maestro" ]; then
             # `nginx -T` necesita root, pero eso ya no decide nada: si no se puede, la consulta
             # arma la configuracion leyendo los archivos, que casi siempre son legibles.
             echo "cmc:nginx=ok"
+            [ -n "$nginxbin" ] && echo "cmc:nginxbin=$nginxbin"
+            [ -n "$nginxconf" ] && echo "cmc:nginxconf=$nginxconf"
+        elif command -v nginx >/dev/null 2>&1; then
+            echo "cmc:nginx=parado"
+        else
+            echo "cmc:nginx=no"
         fi
 
         # supervisorctl devuelve 3 cuando hay procesos detenidos, y eso NO es falta de
@@ -133,18 +186,13 @@ public sealed class PlatformInventory
 
         # El -c explicito importa: sin el, supervisorctl busca supervisord.conf en el directorio
         # actual y en /etc, y con una instalacion fuera de /etc contesta que no encuentra nada.
-        if [ -n "$sup" ] && [ -n "$conf" ]; then
-            # Entre comillas: la ruta puede tener espacios, y este string se concatena mas
-            # adelante con ` status` y ` tail -N proceso`.
-            comando="$sup -c \"$conf\""
-        else
-            comando="$sup"
-        fi
+        if [ -n "$sup" ]; then
+            case "$sup" in
+                /*) echo "cmc:supbin=$sup" ;;
+            esac
 
-        # Se publica el comando resuelto para que la consulta del panel use exactamente este y
-        # no tenga que volver a averiguarlo: es un viaje de ida y vuelta menos, y sobre un
-        # enlace lento eso se nota.
-        [ -n "$sup" ] && echo "cmc:supctl=$comando"
+            [ -n "$conf" ] && echo "cmc:supconf=$conf"
+        fi
 
         # Que la consulta ande o no NO se decide aca. `sudo -n` es sudo sin contraseña, y en
         # varios servidores sudo la pide: ahi esto fallaba, marcaba falta de permiso y escondia
@@ -165,12 +213,27 @@ public sealed class PlatformInventory
         exit 0
         """.ReplaceLineEndings("\n");
 
+    /// <summary>Lo que imprimió la última detección, o el error si el comando falló; null si todavía no se detectó.</summary>
     public string? LastDetectionOutput { get; private set; }
 
     private string _supervisorctl = "supervisorctl";
 
+    /// <summary>El comando de supervisorctl con cada ruta ya citada; <c>supervisorctl</c> a secas si la detección no trajo rutas válidas.</summary>
     public string SupervisorctlResuelto => _supervisorctl;
 
+    /// <summary>Lee el valor de la primera marca que empieza con el prefijo dado.</summary>
+    /// <param name="marcas">Las marcas que imprimió el guion de detección.</param>
+    /// <param name="prefijo">El comienzo de la marca, como <c>cmc:supbin=</c>.</param>
+    /// <returns>Lo que sigue al prefijo; null si no hay ninguna marca con ese prefijo.</returns>
+    private static string? ValorDeMarca(IEnumerable<string> marcas, string prefijo) =>
+        marcas
+            .Where(m => m.StartsWith(prefijo, StringComparison.Ordinal))
+            .Select(m => m[prefijo.Length..])
+            .FirstOrDefault();
+
+    /// <summary>Detecta qué servicios tiene el servidor y en qué estado están.</summary>
+    /// <param name="ct">Cancela la detección.</param>
+    /// <returns>Las capacidades detectadas; ninguna si el comando falló.</returns>
     public async Task<ServerCapabilities> DetectAsync(CancellationToken ct = default)
     {
         var (ok, salida, error) = await Medir(RemoteWork.PlatformDetection, () => _runner
@@ -189,12 +252,12 @@ public sealed class PlatformInventory
             .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .ToHashSet(StringComparer.Ordinal);
 
-        var resuelto = marcas.FirstOrDefault(m => m.StartsWith("cmc:supctl=", StringComparison.Ordinal));
+        _supervisorctl = ControlDeSupervisor.ArmarSupervisorctl(
+            ValorDeMarca(marcas, "cmc:supbin="),
+            ValorDeMarca(marcas, "cmc:supconf="));
 
-        if (resuelto is not null && resuelto.Length > "cmc:supctl=".Length)
-        {
-            _supervisorctl = resuelto["cmc:supctl=".Length..];
-        }
+        _nginx = RutaDeMarca(marcas, "cmc:nginxbin=") ?? "nginx";
+        _nginxConf = RutaDeMarca(marcas, "cmc:nginxconf=");
 
         ServiceState Estado(string servicio)
         {
@@ -205,11 +268,13 @@ public sealed class PlatformInventory
             return ServiceState.NotInstalled;
         }
 
-        return new ServerCapabilities(
-            marcas.Contains("cmc:linux"),
-            Estado("docker"),
-            Estado("nginx"),
-            Estado("supervisord"));
+        return await RegistrarOrigenesDeNginxAsync(
+            new ServerCapabilities(
+                marcas.Contains("cmc:linux"),
+                Estado("docker"),
+                Estado("nginx"),
+                Estado("supervisord")),
+            ct).ConfigureAwait(false);
     }
 
     /// <summary>Todos los contenedores del servidor, corriendo o no, con sus etiquetas de compose.</summary>
@@ -232,6 +297,9 @@ public sealed class PlatformInventory
     }
 
     // Una sola lectura (--no-stream): Docker toma dos muestras del cgroup y tarda alrededor de un segundo.
+    /// <summary>El consumo actual de cada contenedor.</summary>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>El consumo por identificador de contenedor, o el error traducido de Docker.</returns>
     public async Task<InventoryResult<IReadOnlyDictionary<string, ContainerUsage>>>
         GetUsageAsync(CancellationToken ct = default)
     {
@@ -291,7 +359,7 @@ public sealed class PlatformInventory
     /// <param name="proyectos">Lo que informó <c>docker compose ls</c>.</param>
     /// <param name="contenedores">Los contenedores, de cuyas etiquetas salen el directorio y los archivos de entorno.</param>
     /// <param name="ct">Cancela la lectura.</param>
-    /// <returns>Los servicios por proyecto; falta el proyecto cuyo compose no se pudo leer.</returns>
+    /// <returns>Los servicios por proyecto; falta el proyecto cuyo compose no se pudo leer, y no hay ninguno si Docker rechazó la consulta aun con sudo.</returns>
     // Con nueve proyectos eran nueve idas y vueltas de unos 97 ms; el exit 0 final evita que un compose faltante descarte todo.
     private async Task<Dictionary<string, IReadOnlyList<string>>> LeerServiciosAsync(
         IReadOnlyList<(string Name, string FilePath, string Status)> proyectos,
@@ -318,7 +386,9 @@ public sealed class PlatformInventory
         });
 
         // La marca va entre comillas simples: un # al principio de una palabra abre un comentario de shell y todo esto va en una línea.
-        var comando = string.Join($"; echo '{Marca}'; ", partes) + $"; echo '{Marca}'; exit 0";
+        var comando = "docker ps -q >/dev/null || exit 1; "
+                      + string.Join($"; echo '{Marca}'; ", partes)
+                      + $"; echo '{Marca}'; exit 0";
 
         var (ok, salida, _) = await Medir(RemoteWork.Docker, () => _runner.RunWithSudoAsync(
             comando, _timeout, ct)).ConfigureAwait(false);
@@ -339,6 +409,9 @@ public sealed class PlatformInventory
     }
 
     // Con escalada a sudo: el nombre del proceso sólo se ve con privilegios; sin ellos la fila sale como desconocido.
+    /// <summary>Los puertos a la escucha del servidor.</summary>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>Los puertos, o el error si no se pudo leer ninguno.</returns>
     public async Task<InventoryResult<IReadOnlyList<ListeningPort>>> GetListeningPortsAsync(
         CancellationToken ct = default)
     {
@@ -384,75 +457,6 @@ public sealed class PlatformInventory
         exit 0
         """.ReplaceLineEndings("\n");
 
-    /// <summary>Respaldo cuando <c>nginx -T</c> no se puede: arma la misma salida leyendo los archivos.</summary>
-    // Los include salen del propio nginx.conf: con sites-enabled y conf.d fijos no se veían otros directorios.
-    private static readonly string GuionLecturaNginx = """
-        raiz=/etc/nginx
-        vistos=""
-
-        emitir() {
-            [ -f "$1" ] && [ -r "$1" ] || return 0
-            case " $vistos " in *" $1 "*) return 0 ;; esac
-            vistos="$vistos $1"
-            echo "# configuration file $1:"
-            cat "$1"
-        }
-
-        patrones="$raiz/nginx.conf"
-
-        if [ -r "$raiz/nginx.conf" ]; then
-            patrones="$patrones $(sed -n 's/^[[:space:]]*include[[:space:]][[:space:]]*\([^;]*\);.*/\1/p' "$raiz/nginx.conf")"
-        fi
-
-        patrones="$patrones $raiz/sites-enabled/* $raiz/conf.d/*.conf"
-
-        for patron in $patrones; do
-            case "$patron" in /*) ;; *) patron="$raiz/$patron" ;; esac
-
-            for archivo in $patron; do
-                emitir "$archivo"
-            done
-        done
-        """;
-
-    public async Task<InventoryResult<IReadOnlyList<NginxSite>>> GetNginxSitesAsync(
-        CancellationToken ct = default)
-    {
-        var (ok, salida, error) = await Medir(RemoteWork.Nginx, () => _runner.RunWithSudoAsync(
-            "nginx -T 2>&1", _timeout, ct)).ConfigureAwait(false);
-
-        var sitios = ok || salida.Contains("server", StringComparison.Ordinal)
-            ? NginxConfigParser.Parse(salida)
-            : [];
-
-        // nginx -T puede devolver cero y no imprimir nada si no pudo abrir los archivos incluidos.
-        if (sitios.Count > 0)
-        {
-            return InventoryResult<IReadOnlyList<NginxSite>>.Ok(sitios);
-        }
-
-        var (leyo, texto, errorLectura) = await Medir(RemoteWork.Nginx, () => _runner.RunAsync(
-            GuionLecturaNginx.ReplaceLineEndings("\n"), _timeout, ct)).ConfigureAwait(false);
-
-        if (leyo)
-        {
-            sitios = NginxConfigParser.Parse(texto);
-
-            if (sitios.Count > 0)
-            {
-                return InventoryResult<IReadOnlyList<NginxSite>>.Ok(sitios);
-            }
-        }
-
-        var detalle = PrimeroNoVacio(error, errorLectura);
-
-        return InventoryResult<IReadOnlyList<NginxSite>>.Fail(
-            string.IsNullOrWhiteSpace(detalle)
-                ? "No se pudo leer la configuración de nginx: `nginx -T` necesita root y los "
-                  + "archivos de /etc/nginx no son legibles con este usuario."
-                : $"No se pudo leer la configuración de nginx: {detalle.Trim()}");
-    }
-
     private static string Recortar(string texto, int maximo = 400)
     {
         var limpio = (texto ?? string.Empty).Trim().ReplaceLineEndings(" | ");
@@ -465,17 +469,9 @@ public sealed class PlatformInventory
     private static string PrimeroNoVacio(params string[] candidatos) =>
         Array.Find(candidatos, c => !string.IsNullOrWhiteSpace(c)) ?? string.Empty;
 
-    public async Task<InventoryResult<string>> GetNginxConfigAsync(
-        string archivo, CancellationToken ct = default)
-    {
-        var (ok, salida, error) = await Medir(RemoteWork.Nginx, () => _runner.RunWithSudoAsync(
-            $"cat {EntreComillas(archivo)}", _timeout, ct)).ConfigureAwait(false);
-
-        return ok
-            ? InventoryResult<string>.Ok(salida)
-            : InventoryResult<string>.Fail($"No se pudo leer {archivo}: {error.Trim()}");
-    }
-
+    /// <summary>Los procesos de supervisord.</summary>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>Los procesos, o el error si supervisorctl no devolvió ninguno.</returns>
     public async Task<InventoryResult<IReadOnlyList<SupervisorProcess>>> GetSupervisorAsync(
         CancellationToken ct = default)
     {
@@ -507,6 +503,11 @@ public sealed class PlatformInventory
         return InventoryResult<IReadOnlyList<SupervisorProcess>>.Ok(procesos);
     }
 
+    /// <summary>El registro de un proceso de supervisord: el de error y, si está vacío, el de salida.</summary>
+    /// <param name="proceso">El nombre del proceso.</param>
+    /// <param name="lineas">Cuántas líneas finales se leen.</param>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>El texto del registro, o el error si el nombre no es válido o no se pudo leer.</returns>
     public async Task<InventoryResult<string>> GetSupervisorLogAsync(
         string proceso, int lineas = 4000, CancellationToken ct = default)
     {
@@ -573,7 +574,28 @@ public sealed class PlatformInventory
     private static bool SinArchivoDeRegistro(string salida) =>
         salida.Contains("no log file", StringComparison.OrdinalIgnoreCase);
 
-    private static string TraducirDocker(string error)
+    /// <summary>El texto con que empieza el mensaje de un servidor sin el plugin docker compose.</summary>
+    public const string SinPluginDeCompose = "Este servidor no tiene el plugin docker compose.";
+
+    /// <summary>Lo que se dice cuando el cliente no llega al demonio: o no corre, o es un Docker rootless al que el cliente de la sesión no apunta.</summary>
+    internal const string DockerSinDemonio =
+        "El servicio de Docker no está corriendo en el servidor. "
+        + "Si el demonio sí corre, puede ser Docker rootless sin DOCKER_HOST o sin un contexto activo: "
+        + "su socket está en /run/user/<uid>/docker.sock. "
+        + "Para comprobarlo, en el terminal de la sesión ejecutá «echo $DOCKER_HOST» y «docker context ls».";
+
+    /// <summary>Si el error de una consulta de Docker dice que compose no es un comando del cliente, o sea que falta el plugin.</summary>
+    /// <param name="error">El error tal como lo devolvió <see cref="TraducirDocker"/>, o el que dijo Docker.</param>
+    /// <returns>Verdadero si falta el plugin; falso ante cualquier otro error, como un tiempo agotado.</returns>
+    public static bool FaltaElPluginDeCompose(string? error) =>
+        error is not null
+        && (error.StartsWith(SinPluginDeCompose, StringComparison.Ordinal)
+            || error.Contains("'compose' is not a docker command", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Traduce el error de una consulta de Docker a lo que se le dice al usuario.</summary>
+    /// <param name="error">Lo que dijo el cliente de Docker.</param>
+    /// <returns>El mensaje: permiso, demonio sin alcanzar o sin plugin de compose, o el texto de Docker.</returns>
+    internal static string TraducirDocker(string error)
     {
         if (error.Contains("permission denied", StringComparison.OrdinalIgnoreCase))
         {
@@ -583,7 +605,12 @@ public sealed class PlatformInventory
 
         if (error.Contains("Cannot connect to the Docker daemon", StringComparison.OrdinalIgnoreCase))
         {
-            return "El servicio de Docker no está corriendo en el servidor.";
+            return DockerSinDemonio;
+        }
+
+        if (FaltaElPluginDeCompose(error))
+        {
+            return $"{SinPluginDeCompose} Hay que instalar el plugin: docker-compose v1 no se soporta.";
         }
 
         return string.IsNullOrWhiteSpace(error)

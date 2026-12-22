@@ -1,5 +1,89 @@
 # Historial de versiones
 
+## 0.3.1
+
+### Novedades
+
+- **nginx: a dónde va cada dominio**, en un árbol de dominio, puerto y ruta. Los server que
+  comparten nombre van bajo el mismo dominio; el puerto 80 que sólo redirige queda como «→ https»;
+  «Plegar todo» deja a la vista sólo los dominios. Cada ruta muestra su destino (proxy_pass,
+  upstream, fastcgi, return, alias o root), que se comprueba contra los puertos en escucha y los
+  contenedores, y se marcan las rutas rotas.
+- **nginx: ficha del dominio**. Doble clic en un server o una ruta abre la ficha con sus escuchas,
+  certificados, raíz, registros y upstreams, y una tarjeta por server con sus rutas. Desde la ficha
+  se abre el archivo de cada server en su línea, se ven los registros y se valida o recarga nginx.
+- **nginx: certificados, validación y registros**. Columna «Vence» con los días del certificado de
+  cada dominio. «Validar» corre `nginx -t` y «Recargar» pide confirmación y sólo recarga si la prueba
+  sale bien. El menú de la fila abre el registro de accesos y el de errores del dominio.
+- **nginx en contenedor o fuera del PATH** también tiene panel, y los errores de `nginx -T` y el
+  estado «parado» se muestran en lugar de un mensaje de permisos.
+- **Docker: actualizar un solo servicio** (`pull` y `up -d --no-deps`) desde el menú del contenedor
+  y desde la ficha del stack.
+- **Docker: entrar al contenedor**, con o sin sudo: escribe el `docker exec` en la sesión, sin Enter.
+- **Docker: por qué murió un contenedor**. La ficha muestra el código de salida, si fue por falta de
+  memoria, la salida del último chequeo de salud y los límites de memoria y CPU.
+- **Docker: registro con más control**: cantidad de líneas, ventana de tiempo, marcas de hora, filtro
+  de texto y servicio del stack. Reiniciar con el registro abierto ya no corta el seguimiento.
+- **Docker: limpieza en la solapa Recursos** (imágenes y volúmenes sin uso, caché de compilación),
+  con confirmación y el comando exacto. Columna «Dominio / ruta» con lo que publica el proxy.
+- **Docker: plegar todo y ver sólo los stacks con problemas**.
+- **Terminal**: el título que manda el servidor se ve en la pestaña y la campana hace un destello. Con
+  el foco en el terminal, Ctrl+Tab y Ctrl+Shift+Tab cambian de pestaña. Ctrl+RePág y Ctrl+AvPág llegan
+  al servidor. Leer el historial ya no salta al final cuando llega salida nueva.
+- **Paleta de comandos**: Enter ejecuta lo elegido, Shift+Enter lo escribe sin ejecutar, las flechas
+  eligen desde el filtro y lo editado no se pierde sin confirmar.
+- **Árbol**: el buscador responde a Enter, flechas y Escape; un árbol vacío o sin resultados lo dice
+  en el centro con un botón para quitar los filtros; marcar favorita desde el menú contextual.
+- **Sesiones**: cerrar una sesión conectada pide confirmación, «Reconectar» está en el menú de la
+  pestaña y «Conectando…» muestra una barra de progreso.
+- **El tema «acompañar a Windows»** sigue los cambios de Windows, y el botón del tema dice cuál está
+  activo.
+
+### Corregido
+
+- Pegar en el terminal ya no deja pasar caracteres de control que podían ejecutar comandos.
+- Bajar una carpeta por SFTP ya no puede escribir fuera de la carpeta elegida.
+- Los comandos de supervisorctl y de PuTTY se arman con los datos validados y entre comillas.
+- La contraseña copiada ya no queda en el historial del portapapeles de Windows ni se sincroniza.
+- El instalador descargado queda bloqueado mientras se verifica y se ejecuta, y el desinstalador ya
+  no borra una carpeta compartida entera.
+- Una salida masiva del servidor ya no congela el teclado ni Ctrl+C.
+- Los emoji tecleados llegan bien al servidor.
+- Las líneas largas ya no se parten al copiar, buscar ni en la bitácora.
+- Lo borrado con `clear` o Ctrl+L ya no se pierde del historial.
+- La barra de desplazamiento ya no tapa la última columna, y una fuente no instalada ya no desalinea
+  las columnas.
+- El tamaño de la ventana se envía al servidor aunque cambie mientras conecta, y el historial tiene un
+  tope de 200 000 líneas.
+- Tras rechazar una huella de host, el reintento vuelve a preguntar.
+- Una contraseña SSH incorrecta se avisa y no se vuelve a pedir sin fin.
+- El historial de conexiones registra el éxito de un reintento.
+- Si el SFTP se cae, el panel de archivos lo avisa y permite reconectar.
+- La subida de archivos cuenta los fallidos, y Cancelar en un conflicto de nombres detiene la subida.
+- Una descarga fallida ya no borra el archivo local que había.
+- La descarga de una actualización tiene tiempo límite.
+- Los paneles de procesos, estado y puertos siguen funcionando después de reconectar.
+- Las acciones y lecturas de Docker escalan a sudo cuando el socket rechaza el permiso, también en el
+  registro en vivo.
+- Detener y reiniciar un contenedor ya no dan error falso por tiempo, y una acción fallida ya no vacía
+  la tabla.
+- Ordenar por CPU, Memoria o Tamaño ya no rompe la agrupación por stack.
+- Las líneas normales de un proxy (`error_page`, `/error.html`) ya no se marcan como error.
+- Un servidor sin el plugin `docker compose` lo dice en lugar de fallar sin explicación.
+- nginx: los comentarios al final de línea, los `include`, `listen` con ssl, http2 o
+  default_server, el puerto 80 por omisión y los bloques stream o mail se leen bien.
+- Contraste del texto de los botones primario y destructivo en el tema oscuro, de los chips, del filtro
+  activo y de la franja de métricas.
+- Colores que no seguían el cambio de tema.
+- Las pestañas se desplazan con la rueda y la elegida se trae a la vista.
+- La barra de estado muestra el estado de la pestaña activa y ya no superpone el mensaje largo.
+- Las columnas de fecha, duración y tamaño ordenan por valor.
+- El editor de túneles confirma y detiene un túnel activo antes de borrarlo o editarlo, y el panel de
+  túneles conserva la selección.
+- Los editores de conexión y de carpeta ya no borran las contraseñas tras un guardado fallido.
+- Los mensajes largos se pueden desplazar y copiar, y los textos recortados muestran el texto completo
+  al pasar el mouse.
+
 ## 0.3.0
 
 ### Novedades

@@ -19,6 +19,9 @@ public partial class StackWindow : Window
     private readonly string _servidor;
     private readonly IReadOnlyList<ComposeProject> _proyectos;
     private readonly Func<AccionDeCompose, Window, Task> _ejecutar;
+    private readonly Func<string, Window, Task>? _actualizarServicio;
+    private readonly Action<string, bool>? _escribirEnElPrompt;
+    private readonly List<Button> _botonesDeServicio = [];
 
     private IReadOnlyList<ServicioDelStack> _servicios = [];
     private DestinoDeCompose? _destino;
@@ -30,18 +33,24 @@ public partial class StackWindow : Window
     /// <param name="servidor">El nombre del servidor, para los títulos.</param>
     /// <param name="proyectos">Lo último que informó <c>docker compose ls</c>, con los servicios declarados.</param>
     /// <param name="ejecutar">Ejecuta pull, up -d o los dos, preguntando y avisando sobre la ventana que recibe.</param>
+    /// <param name="actualizarServicio">Ejecuta pull y up -d sobre el servicio que recibe, preguntando y avisando sobre la ventana que recibe; null no ofrece la acción en las tarjetas.</param>
+    /// <param name="escribirEnElPrompt">Escribe un texto en el prompt de la sesión, ejecutándolo o no; se pasa a la ficha de cada contenedor, y null no ofrece entrar a un contenedor.</param>
     public StackWindow(
         ControlDeDocker control,
         string proyecto,
         string servidor,
         IReadOnlyList<ComposeProject> proyectos,
-        Func<AccionDeCompose, Window, Task> ejecutar)
+        Func<AccionDeCompose, Window, Task> ejecutar,
+        Func<string, Window, Task>? actualizarServicio = null,
+        Action<string, bool>? escribirEnElPrompt = null)
     {
         _control = control;
         _proyecto = proyecto;
         _servidor = servidor;
         _proyectos = proyectos;
         _ejecutar = ejecutar;
+        _actualizarServicio = actualizarServicio;
+        _escribirEnElPrompt = escribirEnElPrompt;
 
         InitializeComponent();
 
@@ -98,7 +107,7 @@ public partial class StackWindow : Window
             ? $"Ya hay un docker compose {enCurso} en curso sobre este stack."
             : _destino is null ? null : ComandosDeCompose.Validar(_destino);
 
-        foreach (var boton in new[] { _pull, _up, _pullYUp, _restart, _stop, _start })
+        foreach (var boton in new[] { _pull, _up, _pullYUp, _restart, _stop, _start }.Concat(_botonesDeServicio))
         {
             boton.IsEnabled = !si && _destino is not null && problema is null;
             boton.ToolTip = problema ?? boton.Tag;
@@ -131,6 +140,7 @@ public partial class StackWindow : Window
         Datos(destino);
 
         _tarjetas.Children.Clear();
+        _botonesDeServicio.Clear();
 
         foreach (var servicio in _servicios)
         {
@@ -290,7 +300,7 @@ public partial class StackWindow : Window
         };
     }
 
-    /// <summary>La tarjeta de un servicio: estado, imagen completa, puertos, origen de la imagen y reinicios. Se resalta al pasar por arriba y con un clic abre la ficha del contenedor.</summary>
+    /// <summary>La tarjeta de un servicio: estado, imagen completa, puertos, origen de la imagen y reinicios, y el botón para actualizar sólo ese servicio. Se resalta al pasar por arriba y con un clic abre la ficha del contenedor.</summary>
     /// <param name="s">El servicio.</param>
     /// <returns>La tarjeta.</returns>
     private Border Tarjeta(ServicioDelStack s)
@@ -325,6 +335,11 @@ public partial class StackWindow : Window
             pila.Children.Add(reinicios);
         }
 
+        if (_actualizarServicio is not null)
+        {
+            pila.Children.Add(BotonActualizarServicio(s.Servicio));
+        }
+
         var tarjeta = Marco(color, pila);
         tarjeta.Cursor = System.Windows.Input.Cursors.Hand;
         tarjeta.ToolTip = "Clic: ficha del contenedor";
@@ -343,6 +358,65 @@ public partial class StackWindow : Window
         };
 
         return tarjeta;
+    }
+
+    /// <summary>El botón de la tarjeta que baja la imagen de un solo servicio y recrea sólo su contenedor.</summary>
+    /// <param name="servicio">El nombre del servicio.</param>
+    /// <returns>El botón, que no abre la ficha del contenedor al tocarlo.</returns>
+    private Button BotonActualizarServicio(string servicio)
+    {
+        var boton = new Button
+        {
+            Content = "Actualizar este servicio…",
+            Style = (Style)FindResource("BotonSecundario"),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 6, 0, 0),
+            Tag = $"docker compose pull y up -d --no-deps sobre «{servicio}»: baja su imagen y recrea sólo su contenedor; el resto del stack no se toca; pregunta antes",
+        };
+
+        BotonConIcono.SetClave(boton, IconosDeLaInterfaz.Refrescar);
+        boton.ToolTip = boton.Tag;
+        ToolTipService.SetInitialShowDelay(boton, PanelInventario.DemoraDeLaAyuda);
+        ToolTipService.SetShowOnDisabled(boton, true);
+
+        boton.Click += async (_, e) =>
+        {
+            e.Handled = true;
+            await ActualizarServicioAsync(servicio).ConfigureAwait(true);
+        };
+
+        _botonesDeServicio.Add(boton);
+
+        return boton;
+    }
+
+    /// <summary>Ejecuta pull y up -d sobre un servicio y después vuelve a leer el stack.</summary>
+    /// <param name="servicio">El nombre del servicio.</param>
+    private async Task ActualizarServicioAsync(string servicio)
+    {
+        if (_actualizarServicio is null)
+        {
+            return;
+        }
+
+        Ocupar(true);
+
+        try
+        {
+            await _actualizarServicio(servicio, this).ConfigureAwait(true);
+        }
+        finally
+        {
+            if (!_cerrada)
+            {
+                Ocupar(false);
+            }
+        }
+
+        if (!_cerrada)
+        {
+            await CargarAsync().ConfigureAwait(true);
+        }
     }
 
     /// <summary>La tarjeta de un servicio que el compose declara y que no tiene contenedor.</summary>
@@ -642,7 +716,7 @@ public partial class StackWindow : Window
             return;
         }
 
-        var ficha = new ContenedorWindow(_control, contenedor, _servidor) { Owner = this };
+        var ficha = new ContenedorWindow(_control, contenedor, _servidor, _escribirEnElPrompt) { Owner = this };
 
         ficha.ShowDialog();
 

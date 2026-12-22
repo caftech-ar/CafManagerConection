@@ -13,14 +13,14 @@
                            Margin="0" VerticalAlignment="Center" />
 
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button Content="Levantar"
+                    <Button x:Name="_levantar" Content="Levantar"
                             temas:BotonConIcono.Clave="{x:Static temas:IconosDeLaInterfaz.Levantar}" Style="{StaticResource BotonPrimario}"
                             Height="26" Padding="10,0" FontWeight="Normal"
-                            Click="AlLevantar" />
-                    <Button Content="Bajar"
+                            IsEnabled="False" Click="AlLevantar" />
+                    <Button x:Name="_bajar" Content="Bajar"
                             temas:BotonConIcono.Clave="{x:Static temas:IconosDeLaInterfaz.Detener}" Style="{StaticResource BotonSecundario}"
                             Height="26" Padding="10,0" FontWeight="Normal" Margin="4,0,0,0"
-                            Click="AlBajar" />
+                            IsEnabled="False" Click="AlBajar" />
                     <Button Content="Editar…"
                             temas:BotonConIcono.Clave="{x:Static temas:IconosDeLaInterfaz.Editar}" Style="{StaticResource BotonSecundario}"
                             Height="26" Padding="10,0" FontWeight="Normal" Margin="12,0,0,0"
@@ -45,15 +45,16 @@
                 <DataGridTemplateColumn Header="Estado" Width="1*">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <StackPanel Orientation="Horizontal">
-                                <temas:IconoVectorial Tamano="13" Margin="0,0,6,0"
+                            <DockPanel>
+                                <temas:IconoVectorial DockPanel.Dock="Left" Tamano="13" Margin="0,0,6,0"
                                                       VerticalAlignment="Center"
                                                       Clave="{Binding Identidad}"
                                                       Pincel="{Binding IdentidadConocida,
                                                               Converter={StaticResource PincelEnfasis}}" />
                                 <TextBlock Text="{Binding Estado}" VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis" />
-                            </StackPanel>
+                                           TextTrimming="CharacterEllipsis"
+                                           temas:AyudaDeTextoRecortado.Activa="True" />
+                            </DockPanel>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>

@@ -99,4 +99,33 @@ public sealed class PuertosDeContenedoresTests
     {
         Assert.False(PuertosDeContenedores.EsReenviadorDeDocker(proceso));
     }
+
+    [Theory]
+    [InlineData("docker-proxy")]
+    [InlineData("docker-pr")]
+    [InlineData("rootlesskit")]
+    public void La_fila_del_reenviador_de_Docker_lleva_el_nombre_del_contenedor_que_publica_el_puerto(string proceso)
+    {
+        var mapa = PuertosDeContenedores.PorPuertoDelServidor([Contenedor("web", "running", "8080->80/tcp")]);
+
+        Assert.Equal("web", PuertosDeContenedores.ContenedorDeLaFila(proceso, 8080, mapa));
+    }
+
+    [Fact]
+    public void Un_proceso_del_host_en_el_puerto_que_publica_un_contenedor_no_toma_su_nombre()
+    {
+        var mapa = PuertosDeContenedores.PorPuertoDelServidor([Contenedor("web", "running", "8080->80/tcp")]);
+
+        Assert.Null(PuertosDeContenedores.ContenedorDeLaFila("nginx", 8080, mapa));
+        Assert.Null(PuertosDeContenedores.ContenedorDeLaFila("(sin permiso para verlo)", 8080, mapa));
+        Assert.Null(PuertosDeContenedores.ContenedorDeLaFila(null, 8080, mapa));
+    }
+
+    [Fact]
+    public void El_reenviador_en_un_puerto_que_ningun_contenedor_publica_queda_sin_nombre()
+    {
+        var mapa = PuertosDeContenedores.PorPuertoDelServidor([Contenedor("web", "running", "8080->80/tcp")]);
+
+        Assert.Null(PuertosDeContenedores.ContenedorDeLaFila("docker-proxy", 9090, mapa));
+    }
 }

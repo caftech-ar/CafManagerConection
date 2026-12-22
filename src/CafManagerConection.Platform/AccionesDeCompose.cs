@@ -4,6 +4,7 @@ using CafManagerConection.UseCases.Abstractions;
 
 namespace CafManagerConection.Platform;
 
+/// <summary>Qué se le pide a <c>docker compose</c> sobre un stack.</summary>
 public enum AccionDeCompose
 {
     /// <summary><c>docker compose pull</c>: baja las imágenes nuevas sin tocar los contenedores.</summary>
@@ -25,8 +26,10 @@ public enum AccionDeCompose
     Restart,
 }
 
+/// <summary>Cómo terminó una acción de compose.</summary>
 public enum DesenlaceDeCompose
 {
+    /// <summary>Compose se ejecutó y terminó bien.</summary>
     Listo,
 
     /// <summary>Compose se ejecutó y terminó mal: la salida dice por qué.</summary>
@@ -42,6 +45,7 @@ public enum DesenlaceDeCompose
 /// <param name="Pasos">Cómo terminó cada paso, como «pull: falló · up -d: no se ejecutó»; vacío si no empezó ninguno.</param>
 public sealed record ResultadoDeCompose(DesenlaceDeCompose Desenlace, string Texto, string Pasos = "")
 {
+    /// <summary>Si la acción terminó bien.</summary>
     public bool Exito => Desenlace == DesenlaceDeCompose.Listo;
 }
 
@@ -61,7 +65,7 @@ public sealed record DestinoDeCompose(
     /// <summary>Arma el destino con lo que se sabe del proyecto: los archivos de <c>docker compose ls</c> y, si faltan, los de las etiquetas de sus contenedores.</summary>
     /// <param name="proyecto">El nombre del proyecto compose.</param>
     /// <param name="proyectos">Lo que informó <c>docker compose ls</c>.</param>
-    /// <param name="contenedores">Contenedores con sus etiquetas de compose; los de otros proyectos se ignoran.</param>
+    /// <param name="contenedores">Contenedores con sus etiquetas de compose; los de otros proyectos y los creados con <c>docker compose run</c> se ignoran.</param>
     /// <returns>El destino, con <see cref="Discrepancia"/> si los contenedores no coinciden.</returns>
     // compose ls no informa el directorio del proyecto: sale de la etiqueta working_dir. Importa
     // porque de ahí se leen el .env y las rutas relativas de los volúmenes.
@@ -71,7 +75,8 @@ public sealed record DestinoDeCompose(
         IReadOnlyList<ContainerInfo> contenedores)
     {
         var propios = contenedores
-            .Where(c => string.Equals(c.ComposeProject, proyecto, StringComparison.Ordinal))
+            .Where(c => string.Equals(c.ComposeProject, proyecto, StringComparison.Ordinal)
+                        && !c.ComposeOneOff)
             .ToList();
 
         var directorio = propios
@@ -138,12 +143,59 @@ public sealed record DestinoDeCompose(
                          + string.Join("; ", propios.Select(c => $"{c.Name} = {Limpio(e.Valor(c)) ?? "—"}")))
             .ToList();
 
-        return distintas.Count == 0
-            ? null
-            : $"Los contenedores del proyecto «{proyecto}» no se levantaron todos con los mismos "
-              + "datos y no se sabe cuáles repetir. No se ejecutó nada.\n"
-              + string.Join('\n', distintas);
+        if (distintas.Count == 0)
+        {
+            return null;
+        }
+
+        var mensaje = $"Los contenedores del proyecto «{proyecto}» no se levantaron todos con los mismos "
+                      + "datos y no se sabe cuáles repetir. No se ejecutó nada.\n"
+                      + string.Join('\n', distintas);
+
+        return DistintosDelGrupo(propios, etiquetas) is { Count: > 0 } sobran
+            ? mensaje + "\n" + ComoQuitar(sobran)
+            : mensaje;
     }
+
+    /// <summary>Los contenedores que difieren del grupo: los que no comparten el valor más repetido de alguna etiqueta que no coincide.</summary>
+    /// <param name="propios">Los contenedores del proyecto.</param>
+    /// <param name="etiquetas">Las etiquetas a comparar, con cómo leer cada una.</param>
+    /// <returns>Los nombres ordenados; si en una etiqueta ningún valor se repite más que otro, todos los contenedores quedan como candidatos.</returns>
+    private static IReadOnlyList<string> DistintosDelGrupo(
+        IReadOnlyList<ContainerInfo> propios,
+        (string Nombre, Func<ContainerInfo, string?> Valor)[] etiquetas)
+    {
+        var distintos = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var (_, valor) in etiquetas)
+        {
+            var grupos = propios.GroupBy(c => Limpio(valor(c)), StringComparer.Ordinal).ToList();
+
+            if (grupos.Count < 2)
+            {
+                continue;
+            }
+
+            var mayor = grupos.Max(g => g.Count());
+            var mayoritarios = grupos.Where(g => g.Count() == mayor).ToList();
+
+            foreach (var grupo in mayoritarios.Count == 1 ? grupos.Except(mayoritarios) : grupos)
+            {
+                distintos.UnionWith(grupo.Select(c => c.Name));
+            }
+        }
+
+        return distintos.OrderBy(n => n, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>La frase que nombra el contenedor distinto y dice cómo quitarlo.</summary>
+    /// <param name="nombres">Los contenedores que difieren.</param>
+    /// <returns>El texto, con un <c>docker rm</c> por contenedor.</returns>
+    private static string ComoQuitar(IReadOnlyList<string> nombres) =>
+        (nombres.Count == 1 ? $"El distinto es «{nombres[0]}»." : $"Los distintos son: {string.Join(", ", nombres.Select(n => $"«{n}»"))}.")
+        + " Si ya no corresponde al proyecto, quitalo con "
+        + string.Join(" y ", nombres.Select(n => $"«docker rm {n}»"))
+        + " (con «docker stop» antes si está corriendo) y volvé a intentar.";
 
     /// <summary>El valor sin espacios alrededor.</summary>
     /// <param name="valor">El valor de una etiqueta.</param>
@@ -169,6 +221,28 @@ public static class ComandosDeCompose
         AccionDeCompose.PullYUp => "pull + up -d",
         _ => Verbos(accion)[0],
     };
+
+    /// <summary>Cómo se nombra la acción cuando actúa sobre un solo servicio: el verbo seguido del servicio.</summary>
+    /// <param name="accion">La acción.</param>
+    /// <param name="servicio">El servicio, o null si actúa sobre el proyecto entero.</param>
+    /// <returns>Como «pull + up -d web»; sin servicio, igual que <see cref="Verbo(AccionDeCompose)"/>.</returns>
+    public static string Verbo(AccionDeCompose accion, string? servicio) =>
+        servicio is null ? Verbo(accion) : $"{Verbo(accion)} {servicio}";
+
+    /// <summary>Lo que impide ejecutar compose sobre un servicio de este destino, o null si se puede.</summary>
+    /// <param name="destino">El proyecto.</param>
+    /// <param name="servicio">El servicio, o null si la acción es sobre el proyecto entero.</param>
+    /// <returns>El problema del destino o del servicio; null si se puede ejecutar.</returns>
+    public static string? Validar(DestinoDeCompose destino, string? servicio) =>
+        Validar(destino) ?? ValidarServicio(servicio);
+
+    /// <summary>Lo que impide usar este nombre como servicio de compose, o null si es válido o no hay servicio.</summary>
+    /// <param name="servicio">El nombre del servicio, o null si la acción es sobre el proyecto entero.</param>
+    /// <returns>El motivo del rechazo; null si no hay servicio o el nombre es válido.</returns>
+    public static string? ValidarServicio(string? servicio) =>
+        servicio is null || ControlDeDocker.EsNombreValido(servicio)
+            ? null
+            : $"«{servicio}» no parece un nombre de servicio compose y no se envió nada.";
 
     /// <summary>Lo que impide ejecutar compose sobre este destino, o null si se puede.</summary>
     public static string? Validar(DestinoDeCompose destino)
@@ -241,11 +315,12 @@ public static class ComandosDeCompose
     /// <summary>El guion que se envía. Antes de llamar a compose comprueba que existan el directorio y cada archivo.</summary>
     /// <param name="accion">Qué pasos se ejecutan.</param>
     /// <param name="destino">El proyecto.</param>
+    /// <param name="servicio">El servicio sobre el que actúan los pasos; null si actúan sobre el proyecto entero. El up va con <c>--no-deps</c>.</param>
     /// <returns>El guion, con saltos de línea Unix.</returns>
-    /// <exception cref="ArgumentException">Si <see cref="Validar"/> encuentra un problema.</exception>
-    public static string Armar(AccionDeCompose accion, DestinoDeCompose destino)
+    /// <exception cref="ArgumentException">Si la validación del destino o del servicio encuentra un problema.</exception>
+    public static string Armar(AccionDeCompose accion, DestinoDeCompose destino, string? servicio = null)
     {
-        if (Validar(destino) is { } problema)
+        if (Validar(destino, servicio) is { } problema)
         {
             throw new ArgumentException(problema, nameof(destino));
         }
@@ -275,7 +350,7 @@ public static class ComandosDeCompose
 
         // 2>&1 en cada paso: compose escribe el progreso por la salida de error y así llega
         // intercalado con el resto en el orden en que pasó.
-        var pasos = Verbos(accion).Select(v => Paso(compose, v));
+        var pasos = Verbos(accion, servicio).Select(v => Paso(compose, v, servicio));
 
         guion.Append(string.Join(" &&\necho &&\n", pasos)).Append('\n');
 
@@ -296,11 +371,21 @@ public static class ComandosDeCompose
         _ => throw new ArgumentOutOfRangeException(nameof(accion), accion, null),
     };
 
+    /// <summary>Los verbos de compose que ejecuta la acción sobre un servicio, en orden.</summary>
+    /// <param name="accion">La acción.</param>
+    /// <param name="servicio">El servicio, o null si actúa sobre el proyecto entero.</param>
+    /// <returns>Un verbo por paso; con servicio, el up lleva <c>--no-deps</c>.</returns>
+    private static string[] Verbos(AccionDeCompose accion, string? servicio) =>
+        servicio is null
+            ? Verbos(accion)
+            : Verbos(accion).Select(v => v == "up -d" ? "up -d --no-deps" : v).ToArray();
+
     /// <summary>Cuántos pasos llegaron a empezar, según las líneas <c>$ docker compose …</c> que imprime el guion antes de cada uno.</summary>
     /// <param name="accion">La acción que se ejecutó.</param>
     /// <param name="salida">La salida del guion, entera o hasta donde llegó.</param>
+    /// <param name="servicio">El servicio sobre el que actuó, que forma parte de cada línea; null si fue el proyecto entero.</param>
     /// <returns>De 0 a la cantidad de pasos de la acción.</returns>
-    internal static int PasosQueEmpezaron(AccionDeCompose accion, string salida)
+    internal static int PasosQueEmpezaron(AccionDeCompose accion, string salida, string? servicio = null)
     {
         var lineas = salida
             .ReplaceLineEndings("\n")
@@ -308,29 +393,74 @@ public static class ComandosDeCompose
             .Select(l => l.Trim())
             .ToHashSet(StringComparer.Ordinal);
 
-        return Verbos(accion).TakeWhile(v => lineas.Contains(Anuncio(v))).Count();
+        return Verbos(accion, servicio).TakeWhile(v => lineas.Contains(Anuncio(v, servicio))).Count();
     }
+
+    /// <summary>Si repetir con sudo un intento de compose que falló por permiso es seguro: no llegó a empezar ningún paso, o lo único que dijo es que no puede usar el socket de Docker.</summary>
+    /// <param name="accion">La acción que se ejecutó.</param>
+    /// <param name="salida">La salida del intento sin privilegios.</param>
+    /// <param name="servicio">El servicio sobre el que actuó; null si fue el proyecto entero.</param>
+    /// <returns>True si compose no llegó a hacer nada.</returns>
+    internal static bool DebeEscalarse(AccionDeCompose accion, string salida, string? servicio = null) =>
+        PasosQueEmpezaron(accion, salida, servicio) == 0
+        || SoloLaDenegacionDelSocket(accion, salida, servicio);
+
+    /// <summary>Si, quitados los anuncios de los pasos y las líneas vacías, todo lo que quedó en la salida es la denegación de permiso sobre el socket de Docker.</summary>
+    /// <param name="accion">La acción que se ejecutó.</param>
+    /// <param name="salida">La salida del guion.</param>
+    /// <param name="servicio">El servicio sobre el que actuó; null si fue el proyecto entero.</param>
+    /// <returns>True si hay al menos una línea y todas son esa denegación.</returns>
+    internal static bool SoloLaDenegacionDelSocket(AccionDeCompose accion, string salida, string? servicio = null)
+    {
+        var anuncios = Verbos(accion, servicio)
+            .Select(v => Anuncio(v, servicio))
+            .ToHashSet(StringComparer.Ordinal);
+
+        var restantes = salida
+            .ReplaceLineEndings("\n")
+            .Split('\n')
+            .Select(l => l.Trim())
+            .Where(l => l.Length > 0 && !anuncios.Contains(l))
+            .ToList();
+
+        return restantes.Count > 0 && restantes.All(EsDenegacionDelSocket);
+    }
+
+    /// <summary>Si la línea dice que se denegó el permiso y nombra el socket, el demonio o la API de Docker, sin depender de la redacción exacta de cada versión.</summary>
+    /// <param name="linea">Una línea de la salida.</param>
+    /// <returns>True si es la denegación del socket.</returns>
+    internal static bool EsDenegacionDelSocket(string linea) =>
+        linea.Contains("permission denied", StringComparison.OrdinalIgnoreCase)
+        && (linea.Contains("docker.sock", StringComparison.OrdinalIgnoreCase)
+            || linea.Contains("docker daemon", StringComparison.OrdinalIgnoreCase)
+            || linea.Contains("docker api", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Un paso del guion: anuncia el verbo y ejecuta compose con la salida de error intercalada.</summary>
     /// <param name="compose">El prefijo de compose.</param>
     /// <param name="verbo">El verbo de compose, como «pull» o «up -d».</param>
+    /// <param name="servicio">El servicio al que se aplica, entre comillas en la línea de compose; null si es el proyecto entero.</param>
     /// <returns>La línea del paso.</returns>
-    private static string Paso(string compose, string verbo) =>
-        $"echo '{Anuncio(verbo)}' && {compose} {verbo} 2>&1";
+    private static string Paso(string compose, string verbo, string? servicio) =>
+        $"echo '{Anuncio(verbo, servicio)}' && {compose} {verbo}"
+        + (servicio is null ? string.Empty : $" {ShellPosix.EntreComillas(servicio)}")
+        + " 2>&1";
 
     /// <summary>La línea que el guion imprime antes de cada paso.</summary>
     /// <param name="verbo">El verbo de compose, como «pull» o «up -d».</param>
-    /// <returns>«$ docker compose» seguido del verbo.</returns>
-    private static string Anuncio(string verbo) => $"$ docker compose {verbo}";
+    /// <param name="servicio">El servicio al que se aplica; null si es el proyecto entero.</param>
+    /// <returns>«$ docker compose» seguido del verbo y, si hay, del servicio.</returns>
+    private static string Anuncio(string verbo, string? servicio) =>
+        servicio is null ? $"$ docker compose {verbo}" : $"$ docker compose {verbo} {servicio}";
 
     /// <summary>Traduce lo que devolvió el servidor en lo que se le muestra al usuario.</summary>
     /// <param name="accion">La acción que se ejecutó, para saber qué pasos esperar.</param>
     /// <param name="ok">Si el guion terminó bien.</param>
     /// <param name="salida">La salida estándar, que trae la de compose.</param>
     /// <param name="error">La salida de error, o el motivo de un corte.</param>
+    /// <param name="servicio">El servicio sobre el que actuó la acción; null si fue el proyecto entero.</param>
     /// <returns>El desenlace con el texto y cómo terminó cada paso.</returns>
     public static ResultadoDeCompose Interpretar(
-        AccionDeCompose accion, bool ok, string salida, string error)
+        AccionDeCompose accion, bool ok, string salida, string error, string? servicio = null)
     {
         var texto = Juntar(salida, error);
 
@@ -353,7 +483,10 @@ public static class ComandosDeCompose
                 + "No se ejecutó nada.");
         }
 
-        var empezaron = PasosQueEmpezaron(accion, salida);
+        var empezaron = !ok && SoloLaDenegacionDelSocket(accion, salida, servicio)
+            ? 0
+            : PasosQueEmpezaron(accion, salida, servicio);
+
         var pasos = DescribirPasos(accion, empezaron, ok);
 
         if (ok)

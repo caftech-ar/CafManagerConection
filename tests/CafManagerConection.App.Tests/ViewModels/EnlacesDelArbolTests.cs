@@ -40,7 +40,35 @@ public sealed class EnlacesDelArbolTests
 
         Assert.True(abre >= 0 && cierra > abre, "No se encontró la plantilla del árbol.");
 
-        return Enlace.Matches(xaml[abre..cierra]).Select(m => m.Groups[1].Value);
+        var plantilla = xaml[abre..cierra];
+
+        return Enlace.Matches(plantilla)
+            .Where(m => !TomaDeOtroElemento(plantilla, m.Index))
+            .Select(m => m.Groups[1].Value);
+    }
+
+    /// <summary>Si el enlace que empieza en esa posición lee de otro elemento, con RelativeSource o ElementName, y no del nodo.</summary>
+    /// <param name="plantilla">El texto de la plantilla.</param>
+    /// <param name="inicio">La posición de la llave que abre el enlace.</param>
+    /// <returns>True si el enlace no se resuelve contra NodoArbol.</returns>
+    private static bool TomaDeOtroElemento(string plantilla, int inicio)
+    {
+        var profundidad = 0;
+
+        for (var i = inicio; i < plantilla.Length; i++)
+        {
+            profundidad += plantilla[i] switch { '{' => 1, '}' => -1, _ => 0 };
+
+            if (profundidad == 0)
+            {
+                var enlace = plantilla[inicio..(i + 1)];
+
+                return enlace.Contains("RelativeSource", StringComparison.Ordinal)
+                    || enlace.Contains("ElementName", StringComparison.Ordinal);
+            }
+        }
+
+        return false;
     }
 
     private static string RaizDelRepositorio()

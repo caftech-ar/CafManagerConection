@@ -35,6 +35,7 @@ public partial class StatusPanel : UserControl
     /// <summary>Con qué abrir el panel de procesos, o null si esta sesión no lo tiene.</summary>
     private readonly Action? _verTodosLosProcesos;
 
+    private LinearAxis? _ejeDeValores;
     private LineSeries? _serieCpu;
     private LineSeries? _serieMemoria;
     private bool _ordenarPorCpu = true;
@@ -79,6 +80,9 @@ public partial class StatusPanel : UserControl
             ? Visibility.Collapsed
             : Visibility.Visible;
 
+        Loaded += AlEnlazarElTema;
+        Unloaded += AlSoltarElTema;
+
         Loaded += async (_, _) =>
         {
             _recolector.InterfacesVisibles =
@@ -99,19 +103,14 @@ public partial class StatusPanel : UserControl
     /// <summary>Arma el gráfico una sola vez; después sólo se le agregan puntos.</summary>
     private void ArmarGrafico()
     {
-        var texto = ColorDeRecurso("TextoTenue");
-        var borde = ColorDeRecurso("Borde");
-
         var modelo = new PlotModel
         {
-            PlotAreaBorderColor = borde,
-            TextColor = texto,
             PlotMargins = new OxyThickness(38, 4, 6, 6),
             Padding = new OxyThickness(0),
             IsLegendVisible = false,
         };
 
-        modelo.Axes.Add(new LinearAxis
+        _ejeDeValores = new LinearAxis
         {
             Position = AxisPosition.Left,
             Minimum = 0,
@@ -119,11 +118,10 @@ public partial class StatusPanel : UserControl
             MajorStep = 50,
             MinorTickSize = 0,
             MajorGridlineStyle = LineStyle.Dot,
-            MajorGridlineColor = borde,
-            TicklineColor = borde,
-            TextColor = texto,
             StringFormat = "0'%'",
-        });
+        };
+
+        modelo.Axes.Add(_ejeDeValores);
 
         modelo.Axes.Add(new LinearAxis
         {
@@ -135,7 +133,6 @@ public partial class StatusPanel : UserControl
 
         _serieCpu = new LineSeries
         {
-            Color = ColorDeRecurso("Primario"),
             StrokeThickness = 1.6,
             Title = "CPU",
             TrackerFormatString = "CPU: {4:0.0}%",
@@ -143,7 +140,6 @@ public partial class StatusPanel : UserControl
 
         _serieMemoria = new LineSeries
         {
-            Color = ColorDeRecurso("IconoVioleta"),
             StrokeThickness = 1.6,
             Title = "Memoria",
             TrackerFormatString = "Memoria: {4:0.0}%",
@@ -153,7 +149,45 @@ public partial class StatusPanel : UserControl
         modelo.Series.Add(_serieMemoria);
 
         _grafico.Model = modelo;
+        AplicarColoresDelGrafico();
     }
+
+    /// <summary>Pinta el gráfico con los colores del tema vigente y lo vuelve a dibujar.</summary>
+    private void AplicarColoresDelGrafico()
+    {
+        if (_grafico.Model is not { } modelo
+            || _ejeDeValores is null
+            || _serieCpu is null
+            || _serieMemoria is null)
+        {
+            return;
+        }
+
+        var texto = ColorDeRecurso("TextoTenue");
+        var borde = ColorDeRecurso("Borde");
+
+        modelo.PlotAreaBorderColor = borde;
+        modelo.TextColor = texto;
+        _ejeDeValores.MajorGridlineColor = borde;
+        _ejeDeValores.TicklineColor = borde;
+        _ejeDeValores.TextColor = texto;
+        _serieCpu.Color = ColorDeRecurso("Primario");
+        _serieMemoria.Color = ColorDeRecurso("IconoVioleta");
+
+        modelo.InvalidatePlot(updateData: false);
+    }
+
+    /// <summary>Empieza a seguir los cambios de tema y toma los colores vigentes, que pueden haber cambiado mientras el panel no estaba en pantalla.</summary>
+    private void AlEnlazarElTema(object sender, RoutedEventArgs e)
+    {
+        Services.Temas.TemaAplicado -= AplicarColoresDelGrafico;
+        Services.Temas.TemaAplicado += AplicarColoresDelGrafico;
+        AplicarColoresDelGrafico();
+    }
+
+    /// <summary>Deja de seguir los cambios de tema cuando el panel sale de pantalla.</summary>
+    private void AlSoltarElTema(object sender, RoutedEventArgs e) =>
+        Services.Temas.TemaAplicado -= AplicarColoresDelGrafico;
 
     private OxyColor ColorDeRecurso(string clave) =>
         TryFindResource(clave) is SolidColorBrush pincel

@@ -52,7 +52,7 @@ selección más allá del borde visible, así que limpiar ahí rompería esa fun
 en `OnMouseWheel`, en `DesplazarPorPulgar` y en las acciones de historial del teclado: los caminos en
 los que el usuario desplaza *en vez de* seleccionar.
 
-**El teclado limpia igual que la rueda.** `Ctrl+Inicio` o `RePág` desplazan el historial con la misma
+**El teclado limpia igual que la rueda.** `Shift+RePág` o `Ctrl+Shift+Inicio` desplazan el historial con la misma
 intención que la rueda, y dejar la selección viva sólo ahí sería una inconsistencia difícil de explicar.
 El pedido nombraba el scroll del mouse; se extiende al teclado porque es el mismo gesto.
 

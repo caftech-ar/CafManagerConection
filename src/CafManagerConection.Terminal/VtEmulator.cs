@@ -5,8 +5,11 @@ namespace CafManagerConection.Terminal;
 /// <summary>Forma del cursor que pide la aplicación con DECSCUSR (<c>CSI Ps SP q</c>).</summary>
 public enum FormaDeCursor
 {
+    /// <summary>Cursor en forma de bloque.</summary>
     Bloque,
+    /// <summary>Cursor en forma de subrayado.</summary>
     Subrayado,
+    /// <summary>Cursor en forma de barra vertical.</summary>
     Barra,
 }
 
@@ -86,13 +89,19 @@ public sealed class VtEmulator
         Buffer = buffer;
     }
 
+    /// <summary>El búfer activo: la pantalla alternativa si se está viendo, y si no la principal.</summary>
     public TerminalBuffer Buffer { get; private set; }
 
     /// <summary>La pantalla principal, la que tiene historial, aunque se esté viendo la alternativa.</summary>
     public TerminalBuffer Principal => _main;
 
+    /// <summary>Si se está viendo la pantalla alternativa.</summary>
     public bool EnPantallaAlternativa => _alternate is not null;
 
+    /// <summary>Cuántas veces se reinició el terminal con RIS o con <see cref="Reset"/>; quien lo mira sabe que el estado anterior dejó de valer.</summary>
+    public int Reinicios { get; private set; }
+
+    /// <summary>El título que pidió la aplicación remota, o null si no pidió ninguno.</summary>
     public string? Title { get; private set; }
 
     /// <summary>Modo DECCKM: cambia qué secuencia mandan las flechas.</summary>
@@ -125,16 +134,23 @@ public sealed class VtEmulator
     /// <summary>LNM (modo 20): el salto de línea también vuelve al principio.</summary>
     public bool SaltoConRetorno { get; private set; }
 
+    /// <summary>La forma de cursor que pidió la aplicación.</summary>
     public FormaDeCursor FormaDeCursor { get; private set; } = FormaDeCursor.Bloque;
 
+    /// <summary>Si el cursor parpadea.</summary>
     public bool CursorParpadea { get; private set; } = true;
 
+    /// <summary>Se dispara cuando el emulador procesó datos y la pantalla cambió.</summary>
     public event EventHandler? Updated;
 
+    /// <summary>Se dispara con los bytes de una respuesta que el emulador debe mandar al servidor.</summary>
     public event EventHandler<byte[]>? ResponseRequested;
 
     /// <summary>Llegó BEL.</summary>
     public event EventHandler? Campana;
+
+    /// <summary>El servidor fijó un título distinto con OSC 0 o 2; lleva el texto tal como llegó.</summary>
+    public event EventHandler<string>? TituloCambiado;
 
     /// <summary>Interpreta lo que mandó el servidor, en UTF-8, y lo aplica al búfer activo.</summary>
     /// <param name="data">Los bytes; una secuencia o un carácter partido entre dos llamadas sigue en la próxima.</param>
@@ -1109,6 +1125,8 @@ public sealed class VtEmulator
         hacia.CursorVisible = desde.CursorVisible;
     }
 
+    /// <summary>ED: borra parte de la pantalla o toda; antes de borrarla entera en la principal, archiva lo que había.</summary>
+    /// <param name="mode">0 desde el cursor, 1 hasta el cursor, 2 toda la pantalla, 3 el historial.</param>
     private void EraseInDisplay(int mode)
     {
         var b = Buffer;
@@ -1134,6 +1152,11 @@ public sealed class VtEmulator
                 break;
 
             case 2:
+                if (!EnPantallaAlternativa)
+                {
+                    b.ArchivarPantalla();
+                }
+
                 for (var y = 0; y < b.Rows; y++)
                 {
                     b.ClearLine(y);
@@ -1328,7 +1351,13 @@ public sealed class VtEmulator
 
         if (comando is 0 or 2)
         {
-            Title = texto[(corte + 1)..];
+            var nuevo = texto[(corte + 1)..];
+
+            if (nuevo != Title)
+            {
+                Title = nuevo;
+                TituloCambiado?.Invoke(this, nuevo);
+            }
         }
     }
 
@@ -1365,9 +1394,11 @@ public sealed class VtEmulator
         Buffer.FondoDeBorrado = TerminalCell.DefaultColor;
     }
 
-    /// <summary>Vuelve al estado inicial del terminal, como RIS.</summary>
+    /// <summary>Vuelve al estado inicial del terminal, como RIS; lo que había en la pantalla principal pasa antes al historial.</summary>
     public void Reset()
     {
+        Reinicios++;
+        _main.ArchivarPantalla();
         _foreground = TerminalCell.DefaultColor;
         _background = TerminalCell.DefaultColor;
         _flags = CellFlags.None;

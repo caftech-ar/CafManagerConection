@@ -3,6 +3,7 @@ using CafManagerConection.UseCases.Abstractions;
 namespace CafManagerConection.Platform;
 
 // Aparte de PlatformInventory: no existe ningún método que escriba, y no tiene acciones a propósito.
+/// <summary>Lee el detalle de un proceso del servidor: usuario, binario, directorio de trabajo, comando, antigüedad, padre e hilos.</summary>
 public sealed class ConsultorDeProcesos
 {
     private readonly IEjecutorConPrivilegios _runner;
@@ -10,6 +11,11 @@ public sealed class ConsultorDeProcesos
     private readonly Guid _conexion;
     private readonly int _timeout;
 
+    /// <summary>Consulta de procesos sobre un servidor.</summary>
+    /// <param name="runner">Ejecuta los comandos, con reintento por sudo.</param>
+    /// <param name="timeoutSeconds">Tiempo límite de cada comando.</param>
+    /// <param name="logger">Registro de las acciones; null para no registrar.</param>
+    /// <param name="connectionId">La conexión a la que se atribuyen las acciones en el registro.</param>
     public ConsultorDeProcesos(
         IEjecutorConPrivilegios runner,
         int timeoutSeconds = 10,
@@ -25,6 +31,11 @@ public sealed class ConsultorDeProcesos
     /// <summary>Sólo dígitos y con tope: el PID vuelve a entrar en una línea que puede correr como root.</summary>
     public static bool EsPidValido(int pid) => pid is > 0 and <= 4194304;
 
+    /// <summary>Lee el detalle de un proceso.</summary>
+    /// <param name="pid">El identificador del proceso.</param>
+    /// <param name="nombre">El nombre con que se lo conoce, que se usa si el servidor no lo informa.</param>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>El detalle, o el error si el servidor no contestó o el proceso ya no existe.</returns>
     public async Task<InventoryResult<DetalleDeProceso>> LeerAsync(
         int pid, string nombre, CancellationToken ct = default)
     {

@@ -44,6 +44,11 @@ public sealed class ResaltadorDeNginxTests
     [InlineData("add_header X \"cadena sin cerrar\ndirectiva_siguiente on;")]
     [InlineData("weird\t\t   \n\n\n   spacing;")]
     [InlineData("directiva 'comilla simple' \"doble\" $var;")]
+    [InlineData("proxy_pass http://192.0.2.10:3000/a#b;")]
+    [InlineData("return 301 https://${host}$request_uri;")]
+    [InlineData("proxy_set_header X-Real ${remote_addr};")]
+    [InlineData("proxy_set_header X ${sin_cerrar\nlisten 80;")]
+    [InlineData("location ~ \"^/img/.{3}$\" {")]
     public void Reconstruir_los_tramos_devuelve_el_texto_exacto(string texto)
     {
         var tramos = ResaltadorDeNginx.Analizar(texto);
@@ -116,6 +121,70 @@ public sealed class ResaltadorDeNginxTests
         const string enUnaLinea = "listen 80; root /var/www;";
 
         Assert.Equal(TipoDeTramo.Directiva, TipoDe(enUnaLinea, "root"));
+    }
+
+    [Fact]
+    public void Un_numeral_dentro_de_una_palabra_no_la_corta_ni_pinta_comentario()
+    {
+        const string texto = "proxy_pass http://192.0.2.10:3000/a#b;";
+
+        Assert.Equal(TipoDeTramo.Normal, TipoDe(texto, "http://192.0.2.10:3000/a#b"));
+        Assert.DoesNotContain(ResaltadorDeNginx.Analizar(texto), t => t.Tipo == TipoDeTramo.Comentario);
+    }
+
+    [Theory]
+    [InlineData("listen 80; # http", "# http")]
+    [InlineData("# comentario", "# comentario")]
+    [InlineData("server {\n    # comentario\n}", "# comentario")]
+    public void Un_numeral_que_abre_una_palabra_sigue_siendo_comentario(string texto, string comentario) =>
+        Assert.Equal(TipoDeTramo.Comentario, TipoDe(texto, comentario));
+
+    [Fact]
+    public void Una_variable_con_llaves_es_una_sola_variable()
+    {
+        const string texto = "proxy_set_header X-Real ${remote_addr};";
+
+        var tramos = ResaltadorDeNginx.Analizar(texto);
+
+        Assert.Equal(TipoDeTramo.Variable, TipoDe(texto, "${remote_addr}"));
+        Assert.Single(tramos, t => t.Tipo == TipoDeTramo.Directiva);
+        Assert.Single(tramos, t => t.Tipo == TipoDeTramo.Puntuacion);
+    }
+
+    [Fact]
+    public void Una_variable_con_llaves_no_manda_la_palabra_siguiente_a_directiva()
+    {
+        const string texto = "proxy_set_header X-Real ${remote_addr} otra;";
+
+        Assert.Equal(TipoDeTramo.Normal, TipoDe(texto, "otra"));
+    }
+
+    [Fact]
+    public void Una_variable_con_llaves_en_medio_de_una_palabra_no_la_parte()
+    {
+        const string texto = "return 301 https://${host}$request_uri;";
+
+        var tramos = ResaltadorDeNginx.Analizar(texto);
+
+        Assert.Equal(TipoDeTramo.Normal, TipoDe(texto, "https://${host}$request_uri"));
+        Assert.Single(tramos, t => t.Tipo == TipoDeTramo.Directiva);
+    }
+
+    [Fact]
+    public void Una_variable_con_llaves_sin_cerrar_conserva_el_comportamiento_anterior()
+    {
+        const string texto = "proxy_set_header X ${sin_cerrar\nlisten 80;";
+
+        Assert.Equal(TipoDeTramo.Variable, TipoDe(texto, "$"));
+        Assert.Equal(TipoDeTramo.Puntuacion, TipoDe(texto, "{"));
+    }
+
+    [Fact]
+    public void Un_regex_entre_comillas_con_llaves_sigue_siendo_cadena()
+    {
+        const string texto = "location ~ \"^/img/.{3}$\" {";
+
+        Assert.Equal(TipoDeTramo.Cadena, TipoDe(texto, "\"^/img/.{3}$\""));
     }
 
     [Fact]

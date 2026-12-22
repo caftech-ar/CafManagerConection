@@ -52,8 +52,10 @@ public partial class MainWindow
             FontSize = 10,
             Margin = new Thickness(8, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            ToolTip = "Cerrar (Ctrl+W)",
+            ToolTip = "Cerrar (Ctrl+W con el foco fuera de la sesión)",
         };
+
+        System.Windows.Automation.AutomationProperties.SetName(cerrar, "Cerrar pestaña");
 
         cerrar.Click += (_, ev) =>
         {

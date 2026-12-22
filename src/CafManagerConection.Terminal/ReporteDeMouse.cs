@@ -31,6 +31,7 @@ internal sealed class AcumuladorDeRueda
 /// <summary>Qué eventos del mouse pidió la aplicación remota.</summary>
 public enum ModoDeMouse
 {
+    /// <summary>La aplicación no pidió ningún evento del mouse.</summary>
     Ninguno,
 
     /// <summary><c>?9</c>: sólo el clic, sin modificadoras.</summary>
@@ -62,20 +63,31 @@ public enum CodificacionDeMouse
     Urxvt,
 }
 
+/// <summary>Botón del mouse o giro de la rueda, con el código base que usa el reporte de xterm.</summary>
 public enum BotonDeMouse
 {
+    /// <summary>El botón izquierdo.</summary>
     Izquierdo = 0,
+    /// <summary>El botón del medio.</summary>
     Medio = 1,
+    /// <summary>El botón derecho.</summary>
     Derecho = 2,
+    /// <summary>Ningún botón: el movimiento sin botón apretado.</summary>
     Ninguno = 3,
+    /// <summary>Giro de la rueda hacia arriba.</summary>
     RuedaArriba = 64,
+    /// <summary>Giro de la rueda hacia abajo.</summary>
     RuedaAbajo = 65,
 }
 
+/// <summary>Qué le pasó al mouse: se apretó un botón, se soltó o se movió.</summary>
 public enum EventoDeMouse
 {
+    /// <summary>Se apretó un botón o giró la rueda.</summary>
     Presion,
+    /// <summary>Se soltó un botón.</summary>
     Suelte,
+    /// <summary>Se movió el puntero.</summary>
     Movimiento,
 }
 

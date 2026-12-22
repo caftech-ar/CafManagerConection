@@ -85,6 +85,68 @@ public class RendimientoYAnchoTests
             $"1,6 MB de texto corrido tardaron {reloj.ElapsedMilliseconds} ms.");
     }
 
+    /// <summary>Un par de cientos de miles de líneas en una ventana grande se procesan en segundos: desplazar cuesta por filas y no por celdas.</summary>
+    [Fact]
+    public void Una_salida_masiva_en_una_ventana_grande_no_se_atraganta()
+    {
+        const int lineas = 250_000;
+        const int filas = 55;
+        var (emu, buffer) = Nuevo(230, filas);
+        var bloque = Encoding.UTF8.GetBytes(new string('x', 100) + "\r\n");
+
+        var reloj = Stopwatch.StartNew();
+
+        for (var i = 0; i < lineas; i++)
+        {
+            emu.Write(bloque);
+        }
+
+        reloj.Stop();
+
+        Assert.Equal(lineas - (filas - 1), buffer.LineasArchivadas);
+        Assert.True(
+            reloj.ElapsedMilliseconds < 4000,
+            $"{lineas} líneas en 230x{filas} tardaron {reloj.ElapsedMilliseconds} ms.");
+    }
+
+    /// <summary>Escribe líneas de un mismo largo al pie de la pantalla, una tras otra, para que cada una desplace la pantalla.</summary>
+    /// <param name="buffer">El búfer.</param>
+    /// <param name="largo">Caracteres de cada línea.</param>
+    /// <param name="cantidad">Cuántas líneas se escriben.</param>
+    private static void DesplazarConLineas(TerminalBuffer buffer, int largo, int cantidad)
+    {
+        var linea = new string('x', largo);
+
+        for (var i = 0; i < cantidad; i++)
+        {
+            buffer.CursorX = 0;
+            buffer.CursorY = buffer.Rows - 1;
+            buffer.WriteAscii(linea, TerminalCell.DefaultColor, TerminalCell.DefaultColor, CellFlags.None);
+            buffer.LineFeed();
+        }
+    }
+
+    /// <summary>Con el historial lleno, desplazar reusa las filas y no pide memoria por línea, ni con filas cortas ni con filas que llenan el ancho.</summary>
+    [Theory]
+    [InlineData(100)]
+    [InlineData(230)]
+    public void Desplazar_con_el_historial_lleno_no_pide_memoria_por_linea(int largo)
+    {
+        const int topeDeMemoria = 100_000;
+        var buffer = new TerminalBuffer(230, 55, scrollbackLimit: 500);
+
+        DesplazarConLineas(buffer, largo, 1_000);
+
+        var asignadoAntes = GC.GetAllocatedBytesForCurrentThread();
+        DesplazarConLineas(buffer, largo, 20_000);
+        var asignado = GC.GetAllocatedBytesForCurrentThread() - asignadoAntes;
+
+        Assert.True(
+            asignado < topeDeMemoria,
+            $"20.000 líneas de {largo} caracteres pidieron {asignado} bytes.");
+        Assert.Equal(500, buffer.Scrollback.Count);
+    }
+
     /// <summary>El historial lleno conserva exactamente las últimas líneas, en orden, por más texto que llegue.</summary>
     [Fact]
     public void El_historial_no_crece_sin_limite_por_mas_que_llueva_texto()

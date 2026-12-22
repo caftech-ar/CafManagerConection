@@ -5,6 +5,13 @@ public sealed record QuickConnectionTarget(string? UserName, string Host, int Po
 {
     public const int DefaultPort = 22;
 
+    /// <summary>Lee <c>usuario@host:puerto</c> y rechaza un usuario que no se pueda pasar a una herramienta externa.</summary>
+    /// <param name="texto">Lo que escribió el usuario.</param>
+    /// <param name="userName">El usuario, o null si no vino.</param>
+    /// <param name="host">El host sin corchetes; vacío si el texto no es válido.</param>
+    /// <param name="port">El puerto, <see cref="DefaultPort"/> si no vino.</param>
+    /// <param name="error">El motivo en español si el texto no es válido; si no, null.</param>
+    /// <returns>Verdadero si el texto es un destino válido.</returns>
     public static bool TryParse(
         string? texto, out string? userName, out string host, out int port, out string? error)
     {
@@ -30,6 +37,12 @@ public sealed record QuickConnectionTarget(string? UserName, string Host, int Po
             if (usuarioTexto.Length == 0)
             {
                 error = "Falta el usuario antes de la arroba.";
+                return false;
+            }
+
+            if (ArgumentosAdmisibles.MotivoDelUsuario(usuarioTexto) is { } motivoDelUsuario)
+            {
+                error = motivoDelUsuario;
                 return false;
             }
 

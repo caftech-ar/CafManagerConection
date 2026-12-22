@@ -47,10 +47,12 @@
 
                     <TextBlock x:Name="_directorio" Style="{StaticResource Tenue}"
                                FontFamily="{StaticResource FuenteMono}"
-                               Margin="17,6,0,0" TextTrimming="CharacterEllipsis" />
+                               Margin="17,6,0,0" TextTrimming="CharacterEllipsis"
+                               temas:AyudaDeTextoRecortado.Activa="True" />
 
                     <TextBlock x:Name="_estado" Style="{StaticResource Tenue}"
-                               Margin="17,4,0,0" TextTrimming="CharacterEllipsis" />
+                               Margin="17,4,0,0" TextWrapping="Wrap" MaxHeight="64"
+                               temas:AyudaDeTextoRecortado.Activa="True" />
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">

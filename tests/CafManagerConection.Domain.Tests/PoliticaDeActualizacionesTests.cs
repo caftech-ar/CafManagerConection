@@ -155,8 +155,53 @@ public sealed class VersionDeAplicacionTests
         var beta = VersionDeAplicacion.Parse("1.2.0-beta");
         var rc = VersionDeAplicacion.Parse("1.2.0-rc");
 
-        // No se persigue el orden completo de semver, sólo no confundir prerelease con final.
         Assert.True(beta < rc);
+    }
+
+    [Theory]
+    [InlineData("0.4.0-rc9", "0.4.0-rc10")]
+    [InlineData("0.4.0-rc.2", "0.4.0-rc.10")]
+    [InlineData("0.4.0-beta.2", "0.4.0-beta.11")]
+    [InlineData("0.4.0-1", "0.4.0-alpha")]
+    [InlineData("0.4.0-alpha", "0.4.0-alpha.1")]
+    [InlineData("0.4.0-alpha.1", "0.4.0-beta")]
+    [InlineData("0.4.0-rc.1", "0.4.0")]
+    public void El_prerelease_se_ordena_por_identificadores_con_los_numeros_como_numeros(
+        string anterior, string posterior)
+    {
+        var menor = VersionDeAplicacion.Parse(anterior);
+        var mayor = VersionDeAplicacion.Parse(posterior);
+
+        Assert.True(menor < mayor);
+        Assert.True(mayor > menor);
+        Assert.NotEqual(menor, mayor);
+    }
+
+    [Fact]
+    public void Dos_prerelease_con_distintos_ceros_a_la_izquierda_no_son_iguales()
+    {
+        var con = VersionDeAplicacion.Parse("0.4.0-rc01");
+        var sin = VersionDeAplicacion.Parse("0.4.0-rc1");
+
+        Assert.NotEqual(0, con.CompareTo(sin));
+        Assert.False(con == sin);
+    }
+
+    [Theory]
+    [InlineData("0.4.0+20260101", "0.4.0")]
+    [InlineData("v1.2.3+abc.5", "1.2.3")]
+    [InlineData("1.2.0-rc.1+build.7", "1.2.0-rc.1")]
+    [InlineData("1.2.3+", "1.2.3")]
+    public void El_sufijo_de_compilacion_se_descarta_antes_de_interpretar(string texto, string esperado)
+    {
+        Assert.True(VersionDeAplicacion.TryParse(texto, out var version));
+        Assert.Equal(esperado, version!.ToString());
+    }
+
+    [Fact]
+    public void Una_version_con_sufijo_de_compilacion_es_igual_a_la_misma_sin_el()
+    {
+        Assert.Equal(VersionDeAplicacion.Parse("0.4.0"), VersionDeAplicacion.Parse("0.4.0+20260101"));
     }
 
     [Fact]

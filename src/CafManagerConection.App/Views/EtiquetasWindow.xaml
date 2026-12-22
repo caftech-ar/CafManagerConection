@@ -73,7 +73,9 @@
                                     <TextBlock Text="{Binding Codigo}"
                                                FontSize="10" FontWeight="SemiBold"
                                                HorizontalAlignment="Center"
-                                               Foreground="White" />
+                                               Foreground="{Binding Background,
+                                                                    RelativeSource={RelativeSource AncestorType=Border},
+                                                                    Converter={StaticResource TextoSobreFondo}}" />
                                 </Border>
 
                                 <TextBlock Text="{Binding Nombre}" Margin="8,0,0,0"
@@ -111,7 +113,8 @@
                         <TextBlock x:Name="_muestraTexto"
                                    FontSize="10" FontWeight="SemiBold"
                                    HorizontalAlignment="Center"
-                                   Foreground="White" />
+                                   Foreground="{Binding Background, ElementName=_muestra,
+                                                        Converter={StaticResource TextoSobreFondo}}" />
                     </Border>
 
                     <TextBlock x:Name="_error" Foreground="{DynamicResource Destructivo}"

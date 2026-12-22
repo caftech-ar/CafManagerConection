@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
+using CafManagerConection.App.Panels;
 using CafManagerConection.App.Services;
 using CafManagerConection.Monitoring;
 using CafManagerConection.Platform;
@@ -18,18 +19,12 @@ public partial class ContenedorWindow : Window
     private readonly string _contenedor;
     private readonly string _servidor;
 
+    private readonly Action<string, bool>? _escribirEnElPrompt;
+
     private DetalleDeContenedor? _detalle;
-
-    /// <summary>Canal de docker logs -f abierto, o null si no se está siguiendo el registro en vivo.</summary>
-    private IAsyncDisposable? _canalDeRegistro;
-
-    private CancellationTokenSource? _ctsRegistro;
-
-    /// <summary>Cuántas líneas hay en el cuadro del registro, para decirlo en la cabecera.</summary>
-    private int _lineas;
+    private VisorDeRegistroWindow? _visor;
 
     private int _errores;
-    private DateTimeOffset? _ultimaLinea;
     private DateTimeOffset _ultimaLectura = DateTimeOffset.Now;
 
     /// <summary>Refresca el «hace tanto» sin preguntarle nada al servidor.</summary>
@@ -38,11 +33,21 @@ public partial class ContenedorWindow : Window
         Interval = TimeSpan.FromSeconds(15),
     };
 
-    public ContenedorWindow(ControlDeDocker control, string contenedor, string servidor)
+    /// <summary>Crea la ficha del contenedor; los datos se leen al mostrarse.</summary>
+    /// <param name="control">Lee el contenedor y ejecuta las acciones sobre él.</param>
+    /// <param name="contenedor">El nombre del contenedor.</param>
+    /// <param name="servidor">El nombre del servidor, para los títulos y avisos.</param>
+    /// <param name="escribirEnElPrompt">Escribe un texto en el prompt de la sesión, ejecutándolo o no; null no ofrece entrar al contenedor.</param>
+    public ContenedorWindow(
+        ControlDeDocker control,
+        string contenedor,
+        string servidor,
+        Action<string, bool>? escribirEnElPrompt = null)
     {
         _control = control;
         _contenedor = contenedor;
         _servidor = servidor;
+        _escribirEnElPrompt = escribirEnElPrompt;
 
         InitializeComponent();
 
@@ -62,22 +67,13 @@ public partial class ContenedorWindow : Window
 
         Loaded += async (_, _) => await CargarAsync().ConfigureAwait(true);
 
-        Closed += async (_, _) =>
-        {
-            _reloj.Stop();
-            await PararRegistroAsync().ConfigureAwait(false);
-        };
+        Closed += (_, _) => _reloj.Stop();
     }
 
-    /// <summary>Dice qué se está monitoreando y cuándo llegó lo último: un registro congelado y un contenedor tranquilo se ven igual.</summary>
-    private void Declarar()
-    {
-        var cuando = _ultimaLinea is { } linea
-            ? $"última línea {SeguimientoDeArchivo.Hace(linea)}"
-            : $"última lectura {SeguimientoDeArchivo.Hace(_ultimaLectura)}, sin líneas nuevas";
-
-        _monitoreado.Text = $"docker logs {_contenedor} · stdout y stderr · {cuando}";
-    }
+    /// <summary>Dice qué se está monitoreando y cuándo se leyó por última vez.</summary>
+    private void Declarar() =>
+        _monitoreado.Text =
+            $"docker logs {_contenedor} · stdout y stderr · última lectura {SeguimientoDeArchivo.Hace(_ultimaLectura)}";
 
     /// <summary>El aviso vive en la ventana y no entre las líneas del registro: tiene que verse aunque el usuario esté en otra pestaña.</summary>
     private void Avisar(string texto)
@@ -126,6 +122,8 @@ public partial class ContenedorWindow : Window
         _iniciar.IsEnabled = !si;
     }
 
+    /// <summary>Muestra el detalle leído: el estado, las métricas, los datos y el registro, y los botones que corresponden al estado.</summary>
+    /// <param name="d">El detalle del contenedor.</param>
     private void Mostrar(DetalleDeContenedor d)
     {
         var corriendo = d.Estado.Equals("running", StringComparison.OrdinalIgnoreCase);
@@ -136,13 +134,13 @@ public partial class ContenedorWindow : Window
 
         _detener.Visibility = corriendo ? Visibility.Visible : Visibility.Collapsed;
         _iniciar.Visibility = corriendo ? Visibility.Collapsed : Visibility.Visible;
+        _entrar.Visibility = corriendo && _escribirEnElPrompt is not null ? Visibility.Visible : Visibility.Collapsed;
 
         if (d.Salud is { Length: > 0 } salud)
         {
             _salud.Text = salud;
             _marcaSalud.Visibility = Visibility.Visible;
-            _marcaSalud.Background = (Brush)FindResource(ColorDeGravedad(d.Gravedad));
-            _salud.Foreground = Brushes.White;
+            _marcaSalud.SetResourceReference(Border.BackgroundProperty, ColorDeGravedad(d.Gravedad));
         }
         else
         {
@@ -151,11 +149,7 @@ public partial class ContenedorWindow : Window
 
         Metricas(d);
         Datos(d);
-
-        if (_canalDeRegistro is null)
-        {
-            PintarRegistro(d);
-        }
+        PintarRegistro(d);
     }
 
     /// <summary>Pincel del tema que le corresponde a cada gravedad.</summary>
@@ -171,14 +165,53 @@ public partial class ContenedorWindow : Window
     {
         _metricas.Children.Clear();
 
-        Metrica("CPU", d.Cpu, nivel: Tramo(d.Cpu));
-        Metrica("Memoria", d.MemoriaPorcentaje, d.Memoria, Tramo(d.MemoriaPorcentaje));
-        Metrica("Arriba", d.Uptime is { } arriba ? TiempoArriba(arriba) : "—");
+        Metrica("CPU", d.Cpu, DetalleDeLaCpu(d), Tramo(d.Cpu));
+        Metrica("Memoria", d.MemoriaPorcentaje, DetalleDeLaMemoria(d), Tramo(d.MemoriaPorcentaje));
+
+        if (d.Uptime is { } arriba)
+        {
+            Metrica("Arriba", TiempoArriba(arriba));
+        }
+        else if (d.FraseDeSalida(DateTimeOffset.Now) is not null && d.CodigoDeSalida is { } codigo)
+        {
+            Metrica(
+                "Salió con",
+                codigo.ToString(System.Globalization.CultureInfo.CurrentCulture),
+                d.SinMemoria ? "sin memoria" : null,
+                codigo == 0 && !d.SinMemoria ? NivelDeMedida.Normal : NivelDeMedida.Critico);
+        }
 
         Metrica(
             "Reinicios",
             d.Reinicios.ToString(System.Globalization.CultureInfo.CurrentCulture),
             nivel: d.Reinicios > 0 ? NivelDeMedida.Advertencia : NivelDeMedida.Normal);
+    }
+
+    /// <summary>La línea de debajo de la métrica de CPU: el límite del contenedor.</summary>
+    /// <param name="d">El detalle del contenedor.</param>
+    /// <returns>Como «límite 1.5 núcleo(s)» o «sin límite»; null si no se leyó.</returns>
+    private static string? DetalleDeLaCpu(DetalleDeContenedor d) => d.LimiteDeCpu switch
+    {
+        > 0.0 and var nucleos => $"límite {nucleos:0.##} núcleo(s)",
+        0.0 => "sin límite",
+        _ => null,
+    };
+
+    /// <summary>La línea de debajo de la métrica de memoria: lo que usa y el límite del contenedor.</summary>
+    /// <param name="d">El detalle del contenedor.</param>
+    /// <returns>Como «486.3MiB / 2GiB · límite 2 GiB»; sin el límite si no se leyó.</returns>
+    private static string? DetalleDeLaMemoria(DetalleDeContenedor d)
+    {
+        var limite = d.LimiteDeMemoria switch
+        {
+            > 0 and var bytes => $"límite {DockerPanel.Tamano(bytes)}",
+            0 => "sin límite",
+            _ => null,
+        };
+
+        return limite is null
+            ? d.Memoria
+            : d.Memoria.Length > 0 ? $"{d.Memoria} · {limite}" : limite;
     }
 
     // Docker escribe el decimal con punto: con la cultura del equipo, 23.75 se leería 2375.
@@ -291,20 +324,48 @@ public partial class ContenedorWindow : Window
 
         Dato("Estado", d.Estado, ColorDeGravedad(d.Gravedad));
 
+        if (d.FraseDeSalida(DateTimeOffset.Now) is { } salida)
+        {
+            Dato("Última salida", salida, d.CodigoDeSalida == 0 && !d.SinMemoria ? null : "EstadoError");
+        }
+
+        if (d.ErrorDelEstado is { Length: > 0 } errorDelEstado)
+        {
+            Dato("Error de Docker", errorDelEstado, "EstadoError");
+        }
+
         if (d.Salud is { Length: > 0 })
         {
             Dato("Salud", d.Salud, ColorDeGravedad(d.Gravedad));
         }
 
+        if (d.FraseDelChequeo() is { } chequeo)
+        {
+            Dato("Último chequeo de salud", chequeo);
+        }
+
         Dato("Reinicios", d.Reinicios.ToString(), d.Reinicios > 0 ? "IconoAmbar" : null);
         Dato("Política de reinicio", d.Politica ?? "ninguna");
-        Dato("Desde", d.Desde?.ToLocalTime().ToString("dd/MM/yyyy HH:mm") ?? "—");
+        Dato(
+            d.EstaCorriendo ? "Desde" : "Último arranque",
+            d.Desde?.ToLocalTime().ToString("dd/MM/yyyy HH:mm") ?? "—");
 
         Titulo("Arranque", IconosDeLaInterfaz.TerminalExterna, "IconoLima");
         Dato("Comando", d.Comando ?? "—");
         Dato("Directorio", d.Directorio ?? "—");
 
         Titulo("Consumo", IconosDeLaInterfaz.PanelEstado, "IconoAzul");
+
+        if (d.LimiteDeMemoria is { } memoria)
+        {
+            Dato("Límite de memoria", memoria > 0 ? DockerPanel.Tamano(memoria) : "sin límite");
+        }
+
+        if (d.LimiteDeCpu is { } cpus)
+        {
+            Dato("Límite de CPU", cpus > 0 ? $"{cpus:0.##} núcleo(s)" : "sin límite");
+        }
+
         Dato("Red", d.Red);
         Dato("Disco", d.Disco);
         Dato("Procesos", d.Procesos);
@@ -312,6 +373,11 @@ public partial class ContenedorWindow : Window
         Titulo("Red", IconosDeLaInterfaz.PanelPuertos, "IconoNaranja");
         Lista("Redes", d.Redes, "No está conectado a ninguna.");
         Lista("Puertos publicados", d.Puertos, "No publica ninguno.");
+
+        if (d.ReglasDeTraefik.Count > 0)
+        {
+            Dato("Dominio / ruta", string.Join(Environment.NewLine, d.ReglasDeTraefik));
+        }
 
         Titulo("Almacenamiento", IconosDeLaInterfaz.PanelArchivos, "IconoRosa");
         Lista("Volúmenes", d.Volumenes, "No monta ninguno.");
@@ -386,79 +452,31 @@ public partial class ContenedorWindow : Window
         Dato(titulo, valores.Count > 0 ? string.Join(Environment.NewLine, valores) : vacio);
     }
 
-    private async void AlSeguir(object sender, RoutedEventArgs e)
+    /// <summary>Abre el registro en vivo del contenedor en el visor, que no es modal y cuelga de la ventana de la sesión para sobrevivir a esta ficha; si ya hay uno abierto lo trae al frente.</summary>
+    private void AlSeguir(object sender, RoutedEventArgs e)
     {
-        if (_canalDeRegistro is not null)
+        if (_visor is { IsVisible: true } abierto)
         {
-            await PararRegistroAsync().ConfigureAwait(true);
+            abierto.Activate();
             return;
         }
 
-        await IniciarRegistroAsync().ConfigureAwait(true);
+        _visor = VisorDeRegistroWindow.Mostrar(
+            VentanaDeLaSesion(), new RegistroDeContenedor(_control, _contenedor));
     }
 
-    /// <summary>Abre el canal de seguimiento del registro del contenedor. Si el canal se cierra por su cuenta —el contenedor se detuvo, o la conexión se cortó— el botón de parar vuelve a su estado inicial.</summary>
-    private async Task IniciarRegistroAsync()
+    /// <summary>La ventana de más arriba en la cadena de dueñas, que es la de la sesión.</summary>
+    /// <returns>La dueña de más arriba, o esta ficha si no tiene dueña.</returns>
+    private Window VentanaDeLaSesion()
     {
-        _seguir.IsEnabled = false;
+        Window ventana = this;
 
-        var cts = new CancellationTokenSource();
-        _ctsRegistro = cts;
-
-        try
+        while (ventana.Owner is { } dueña)
         {
-            var canal = await _control.SeguirRegistroAsync(
-                _contenedor,
-                linea => Dispatcher.BeginInvoke(() => AgregarLineaEnVivo(linea)),
-                motivo => Dispatcher.BeginInvoke(() => RegistroCerrado(motivo)),
-                cts.Token).ConfigureAwait(true);
-
-            _registro.Document = new FlowDocument
-            {
-                PageWidth = 4000,
-                FontFamily = _registro.FontFamily,
-                FontSize = _registro.FontSize,
-                PagePadding = new Thickness(0),
-            };
-
-            _lineas = 0;
-            _ultimaLinea = null;
-            _cuentaLineas.Text = "en vivo";
-            _registroVacio.Visibility = Visibility.Collapsed;
-
-            Declarar();
-            _canalDeRegistro = canal;
-            _seguir.Content = "Parar";
-            _puntoEnVivo.Visibility = Visibility.Visible;
-        }
-        catch (Exception ex)
-        {
-            _estado.Text = $"No se pudo abrir el registro en vivo: {ex.Message}";
-            _estado.Foreground = (Brush)FindResource("Destructivo");
-        }
-        finally
-        {
-            _seguir.IsEnabled = true;
-        }
-    }
-
-    /// <summary>Cierra el canal de registro en vivo, si hay uno abierto.</summary>
-    private async Task PararRegistroAsync()
-    {
-        if (_canalDeRegistro is not { } canal)
-        {
-            return;
+            ventana = dueña;
         }
 
-        _canalDeRegistro = null;
-        _ctsRegistro?.Cancel();
-        _ctsRegistro?.Dispose();
-        _ctsRegistro = null;
-
-        await canal.DisposeAsync().ConfigureAwait(true);
-
-        _seguir.Content = "Seguir en vivo";
-        _puntoEnVivo.Visibility = Visibility.Collapsed;
+        return ventana;
     }
 
     /// <summary>Dibuja el registro de la última consulta, con cada línea en el color de su nivel.</summary>
@@ -472,7 +490,7 @@ public partial class ContenedorWindow : Window
             PagePadding = new Thickness(0),
         };
 
-        var lineas = d.Registro.Length > 0
+        var lineas = d.Registro.Length > 0 && !d.RegistroSinPermiso
             ? d.Registro.ReplaceLineEndings("\n").Split('\n')
             : [];
 
@@ -482,7 +500,6 @@ public partial class ContenedorWindow : Window
         }
 
         _registro.Document = documento;
-        _lineas = lineas.Length;
         _ultimaLectura = DateTimeOffset.Now;
 
         Declarar();
@@ -509,10 +526,11 @@ public partial class ContenedorWindow : Window
         }
 
         _registroVacio.Visibility = Visibility.Visible;
-        _registroVacio.Text = d.RegistroLeido
-            ? "El contenedor no escribió nada en su registro."
-            : "No se pudo leer el registro. Puede faltar un permiso, o el contenedor puede usar un "
-              + "driver de registro que «docker logs» no lee. Probá «Seguir en vivo».";
+        _registroVacio.Text = d.RegistroSinPermiso
+            ? $"No se pudo leer el registro: {ComandosDeRegistro.DockerNecesitaSudo} y sudo pide contraseña."
+            : d.RegistroLeido
+                ? "El contenedor no escribió nada en su registro."
+                : "No se pudo leer el registro: el contenedor puede usar un driver de registro que «docker logs» no lee.";
     }
 
     private Paragraph Parrafo(string linea)
@@ -530,67 +548,12 @@ public partial class ContenedorWindow : Window
         return new Paragraph(run) { Margin = new Thickness(0) };
     }
 
-    private void AgregarLinea(string linea)
-    {
-        _registro.Document.Blocks.Add(Parrafo(linea));
-        _registroVacio.Visibility = Visibility.Collapsed;
-
-        _lineas++;
-        _cuentaLineas.Text = $"{_lineas} líneas";
-
-        _registro.ScrollToEnd();
-    }
-
-    /// <summary>Una línea que llegó del canal en vivo: además de dibujarla, hay que avisar si trae un error.</summary>
-    private void AgregarLineaEnVivo(string linea)
-    {
-        AgregarLinea(linea);
-
-        _ultimaLinea = DateTimeOffset.Now;
-        Declarar();
-
-        if (SeguimientoDeArchivo.Diagnostico(linea) is { Clase: ClaseDeAviso.Inaccesible } caido)
-        {
-            Avisar(caido.Texto);
-            return;
-        }
-
-        if (NivelDeLinea.De(linea) != GravedadDeLinea.Error)
-        {
-            return;
-        }
-
-        _errores++;
-        Avisar($"Apareció una línea de error en el registro ({_errores} desde que se abrió).");
-    }
-
-    private void RegistroCerrado(string? motivo)
-    {
-        _canalDeRegistro = null;
-        _ctsRegistro?.Dispose();
-        _ctsRegistro = null;
-
-        _seguir.Content = "Seguir en vivo";
-        _puntoEnVivo.Visibility = Visibility.Collapsed;
-
-        var texto = motivo is { Length: > 0 }
-            ? motivo
-            : "Se cortó el canal del registro en vivo.";
-
-        AgregarLinea($"« {texto} »");
-        Avisar(texto);
-    }
-
     private async void AlActualizar(object sender, RoutedEventArgs e) =>
         await CargarAsync().ConfigureAwait(true);
 
-    /// <summary>Relee el registro del servidor y lo vuelve a dibujar, aunque se lo esté siguiendo en vivo.</summary>
+    /// <summary>Relee el registro del servidor y lo vuelve a dibujar.</summary>
     private async void AlForzarRegistro(object sender, RoutedEventArgs e)
     {
-        var seguia = _canalDeRegistro is not null;
-
-        await PararRegistroAsync().ConfigureAwait(true);
-
         _forzarRegistro.IsEnabled = false;
 
         var r = await _control.GetDetalleAsync(_contenedor).ConfigureAwait(true);
@@ -608,15 +571,52 @@ public partial class ContenedorWindow : Window
         }
 
         _detalle = r.Value;
-        _ultimaLinea = null;
         PintarRegistro(r.Value);
 
         _estado.Text = $"Registro releído {DateTimeOffset.Now:HH:mm:ss}";
         _estado.Foreground = (Brush)FindResource("TextoTenue");
+    }
 
-        if (seguia)
+    /// <summary>Ofrece las dos variantes del comando para entrar al contenedor, con sudo y sin él.</summary>
+    /// <param name="sender">El botón.</param>
+    /// <param name="e">El clic.</param>
+    private void AlEntrar(object sender, RoutedEventArgs e)
+    {
+        var texto = (Brush)FindResource("Texto");
+
+        var menu = new ContextMenu
         {
-            await IniciarRegistroAsync().ConfigureAwait(true);
+            PlacementTarget = _entrar,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Top,
+        };
+
+        menu.Items.Add(MenuIconos.Item(
+            "Entrar al contenedor", () => Entrar(conSudo: false),
+            icono: IconosDeLaInterfaz.Ssh, color: texto));
+        menu.Items.Add(MenuIconos.Item(
+            "Entrar al contenedor (con sudo)", () => Entrar(conSudo: true),
+            icono: IconosDeLaInterfaz.Elevar, color: texto));
+
+        menu.IsOpen = true;
+    }
+
+    /// <summary>Escribe el comando en el prompt de la sesión y cierra las fichas que tapan el terminal para que se pueda revisar y ejecutar.</summary>
+    /// <param name="conSudo">Si el comando lleva sudo delante.</param>
+    private void Entrar(bool conSudo)
+    {
+        if (_escribirEnElPrompt is not { } escribir
+            || !DockerPanel.EscribirEntrada(this, escribir, _contenedor, conSudo))
+        {
+            return;
+        }
+
+        var duena = Owner;
+
+        Close();
+
+        if (duena is StackWindow stack)
+        {
+            stack.Close();
         }
     }
 
@@ -629,6 +629,8 @@ public partial class ContenedorWindow : Window
     private async void AlIniciar(object sender, RoutedEventArgs e) =>
         await EjecutarAsync(AccionDeContenedor.Iniciar).ConfigureAwait(true);
 
+    /// <summary>Inicia, detiene o reinicia el contenedor después de confirmarlo y vuelve a leer su estado, también si la acción falla, porque pudo haber cambiado algo; con el registro en vivo abierto se lo anuncia al visor y, si reinició con éxito, lo reabre antes de releer.</summary>
+    /// <param name="accion">Qué se hace.</param>
     private async Task EjecutarAsync(AccionDeContenedor accion)
     {
         var verbo = accion switch
@@ -654,19 +656,50 @@ public partial class ContenedorWindow : Window
         Ocupar(true);
         _estado.Text = $"{Verbo}ando «{_contenedor}»…";
 
+        var visor = _visor is { IsVisible: true } abierto ? abierto : null;
+        var seguia = visor?.Siguiendo == true;
+
+        if (visor is not null && FraseDeCierre(accion) is { } cierre)
+        {
+            visor.AnunciarAccionPropia(cierre);
+        }
+
         var r = await _control.EjecutarAsync(accion, _contenedor).ConfigureAwait(true);
 
-        if (!r.Success)
+        if (visor is not null)
         {
-            Ocupar(false);
-            _estado.Text = r.Error ?? "No se pudo.";
-            _estado.Foreground = (Brush)FindResource("Destructivo");
-            return;
+            await visor
+                .TerminarAccionPropiaAsync(r.Success, DebeReabrirElSeguimiento(accion, seguia, r.Success))
+                .ConfigureAwait(true);
         }
 
         Cambio = true;
         await CargarAsync().ConfigureAwait(true);
+
+        if (!r.Success)
+        {
+            _estado.Text = $"{r.Error ?? "No se pudo."} · {_estado.Text}";
+            _estado.Foreground = (Brush)FindResource("Destructivo");
+        }
     }
+
+    /// <summary>Lo que el visor escribe cuando una acción propia le corta el seguimiento.</summary>
+    /// <param name="accion">La acción que se ejecuta.</param>
+    /// <returns>La frase para detener y reiniciar; null para iniciar, que no corta ningún seguimiento.</returns>
+    public static string? FraseDeCierre(AccionDeContenedor accion) => accion switch
+    {
+        AccionDeContenedor.Detener => "El contenedor se detuvo.",
+        AccionDeContenedor.Reiniciar => "El contenedor se reinició.",
+        _ => null,
+    };
+
+    /// <summary>Si después de la acción hay que reabrir el seguimiento: sólo al reiniciar con éxito un contenedor cuyo registro se seguía.</summary>
+    /// <param name="accion">La acción que se ejecutó.</param>
+    /// <param name="seguia">Si el registro se seguía antes de la acción.</param>
+    /// <param name="salioBien">Si la acción terminó sin error.</param>
+    /// <returns>True si hay que reabrir el seguimiento.</returns>
+    public static bool DebeReabrirElSeguimiento(AccionDeContenedor accion, bool seguia, bool salioBien) =>
+        accion == AccionDeContenedor.Reiniciar && seguia && salioBien;
 
     /// <summary>Si se ejecutó alguna acción, para que el panel se refresque al cerrar.</summary>
     public bool Cambio { get; private set; }

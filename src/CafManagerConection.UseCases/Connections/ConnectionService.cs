@@ -488,6 +488,26 @@ public sealed class ConnectionService
         return OperationResult.Ok();
     }
 
+    /// <summary>Marca o desmarca la conexión como favorita sin abrir el editor.</summary>
+    /// <param name="id">La conexión a cambiar.</param>
+    /// <param name="favorita">Verdadero para marcarla, falso para quitarla de favoritas.</param>
+    /// <param name="ct">Cancelación.</param>
+    /// <returns>Éxito, o un fallo si la conexión ya no existe.</returns>
+    public async Task<OperationResult> SetFavoriteAsync(
+        Guid id, bool favorita, CancellationToken ct = default)
+    {
+        var record = await _connections.GetByIdAsync(id, ct).ConfigureAwait(false);
+        if (record is null)
+        {
+            return OperationResult.Fail("La conexión ya no existe.");
+        }
+
+        record.Connection.IsFavorite = favorita;
+        record.Connection.Touch();
+        await _connections.UpdateAsync(record, ct).ConfigureAwait(false);
+        return OperationResult.Ok();
+    }
+
     /// <summary>Renumera a las hermanas dejando libre el lugar que le toca, y devuelve cuál es.</summary>
     private async Task<int> AbrirLugarAsync(
         Connection conexion, int? posicion, CancellationToken ct)

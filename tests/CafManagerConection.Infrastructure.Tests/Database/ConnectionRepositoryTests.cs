@@ -285,6 +285,54 @@ public class ConnectionRepositoryTests
     }
 
     [Fact]
+    public async Task El_secreto_escrito_por_el_vault_se_lee_sin_reescribir_la_conexion_editada()
+    {
+        var (db, repo) = await CreateAsync();
+        using var _ = db;
+        var c = new Connection(Guid.NewGuid(), "Original", Protocol.Ssh, "192.0.2.10");
+        await repo.AddAsync(new ConnectionRecord(
+            c, Ssh: new SshSettings { ConnectionId = c.Id, KeepAliveSeconds = 30 }));
+
+        var editada = (await repo.GetByIdAsync(c.Id))!;
+        editada.Connection.Rename("Renombrada");
+        await repo.UpdateAsync(new ConnectionRecord(
+            editada.Connection, Ssh: new SshSettings { ConnectionId = c.Id, KeepAliveSeconds = 90 }));
+
+        using (var conn = db.Factory.Create())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = $"UPDATE connections SET secreto = X'0102' WHERE id = '{c.Id:D}';";
+            cmd.ExecuteNonQuery();
+        }
+
+        var r = await repo.GetByIdAsync(c.Id);
+        Assert.True(r!.Connection.TieneSecreto);
+        Assert.Equal("Renombrada", r.Connection.Name);
+        Assert.Equal(90, r.Ssh!.KeepAliveSeconds);
+    }
+
+    [Fact]
+    public async Task Actualizar_con_un_registro_viejo_no_borra_el_secreto_del_vault()
+    {
+        var (db, repo) = await CreateAsync();
+        using var _ = db;
+        var c = new Connection(Guid.NewGuid(), "S", Protocol.Ssh, "192.0.2.10");
+        await repo.AddAsync(new ConnectionRecord(c, Ssh: new SshSettings { ConnectionId = c.Id }));
+
+        using (var conn = db.Factory.Create())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = $"UPDATE connections SET secreto = X'0102' WHERE id = '{c.Id:D}';";
+            cmd.ExecuteNonQuery();
+        }
+
+        await repo.UpdateAsync(new ConnectionRecord(c, Ssh: new SshSettings { ConnectionId = c.Id }));
+
+        var r = await repo.GetByIdAsync(c.Id);
+        Assert.True(r!.Connection.TieneSecreto);
+    }
+
+    [Fact]
     public async Task Borrar_la_carpeta_arrastra_sus_conexiones()
     {
         var (db, repo) = await CreateAsync();

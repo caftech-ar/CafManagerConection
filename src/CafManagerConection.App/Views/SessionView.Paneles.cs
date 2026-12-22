@@ -200,14 +200,12 @@ public partial class SessionView
             return;
         }
 
+        var dibujo = new IconoVectorial { Clave = icono, Tamano = 16 };
+        dibujo.SetResourceReference(IconoVectorial.PincelProperty, "TextoTenue");
+
         var boton = new ToggleButton
         {
-            Content = new IconoVectorial
-            {
-                Clave = icono,
-                Tamano = 16,
-                Pincel = (System.Windows.Media.Brush)FindResource("TextoTenue"),
-            },
+            Content = dibujo,
             ToolTip = nombre,
             Width = 26,
             Height = 24,
@@ -215,6 +213,8 @@ public partial class SessionView
             Margin = new Thickness(0, 0, 0, 2),
             Style = (Style)FindResource("AccesoPanel"),
         };
+
+        System.Windows.Automation.AutomationProperties.SetName(boton, nombre);
 
         boton.Click += (_, _) =>
         {
@@ -306,6 +306,12 @@ public partial class SessionView
                     _panelProcesos = null;
                 }
 
+                if (tipo == TipoPanel.Archivos && _archivos is { } archivos)
+                {
+                    _archivos = null;
+                    Aislar(() => _ = archivos.DisposeAsync());
+                }
+
                 return;
             }
 
@@ -317,6 +323,11 @@ public partial class SessionView
 
             _paneles[tipo] = contenido;
             _panel.Content = contenido;
+
+            if (!IsVisible)
+            {
+                AjustarRelojDeEstado(null);
+            }
         }
         finally
         {
@@ -335,6 +346,12 @@ public partial class SessionView
         ActualizarAccesos();
         AjustarRelojDeEstado(tipo);
     }
+
+    /// <summary>Reanuda el muestreo del panel abierto al volver a la pestaña y lo detiene, junto con el del otro panel, al ocultarla.</summary>
+    /// <param name="remitente">La vista de la sesión.</param>
+    /// <param name="e">El cambio de visibilidad.</param>
+    private void AlCambiarLaVisibilidadDeLaPestana(object? remitente, DependencyPropertyChangedEventArgs e) =>
+        AjustarRelojDeEstado(IsVisible ? _abierto : null);
 
     /// <summary>Arranca o para el muestreo de los paneles que consultan al servidor por reloj.</summary>
     private void AjustarRelojDeEstado(TipoPanel? visible)
@@ -576,14 +593,33 @@ public partial class SessionView
                             ConnectionId);
 
                         var panel = new DockerPanel(
-                            _inventario, control, _registro.Connection.Name);
+                            _inventario, control, _registro.Connection.Name, EscribirEnElPrompt);
                         await panel.RefrescarAsync().ConfigureAwait(true);
-                        return SolapasDeDocker(panel, new RecursosDeDockerPanel(control));
+                        return SolapasDeDocker(panel, new RecursosDeDockerPanel(control, _registro.Connection.Name));
                     }
 
                 case TipoPanel.Nginx when _inventario is not null:
                     {
-                        var panel = new NginxPanel(_inventario);
+                        var canal = _comandos is null ? null : new EjecutorRemoto(_comandos);
+
+                        var control = canal is null
+                            ? null
+                            : new ControlDeNginx(
+                                canal,
+                                _inventario.NginxResuelto,
+                                Domain.Settings.Defaults.InventoryQueryTimeoutSeconds,
+                                _root.Logger,
+                                ConnectionId);
+
+                        var docker = canal is null
+                            ? null
+                            : new ControlDeDocker(
+                                canal,
+                                Domain.Settings.Defaults.InventoryQueryTimeoutSeconds,
+                                _root.Logger,
+                                ConnectionId);
+
+                        var panel = new NginxPanel(_inventario, control, canal, docker);
                         await panel.RefrescarAsync().ConfigureAwait(true);
                         return panel;
                     }
@@ -785,8 +821,28 @@ public partial class SessionView
             _root.Logger,
             ConnectionId);
 
+    /// <summary>Detiene y descarta lo que quedó armado sobre el ejecutor de comandos anterior, para que tras reconectar los paneles se construyan sobre el nuevo.</summary>
+    private void DescartarLoArmadoSobreElEjecutor()
+    {
+        Aislar(() => _panelProcesos?.Detener());
+        _panelProcesos = null;
+
+        _monitorDeProcesos = null;
+        _inventarioPrivilegiado = null;
+        _puertosConPrivilegios = false;
+        _escaladaDeSudo = null;
+        _sondaPropia = null;
+        _motivoDeFallo = null;
+
+        Aislar(() => _contrasenaDeSudoPropia?.Cerrar());
+        _contrasenaDeSudoPropia = null;
+    }
+
     /// <summary>Los túneles definidos para esta conexión, como estaban la última vez que se leyeron.</summary>
     private IReadOnlyList<Domain.Connections.SshTunnel> _tunelesDefinidos = [];
+
+    /// <summary>El anfitrión de túneles de esta sesión si ya se creó, o null mientras no se haya levantado ningún túnel.</summary>
+    public TunnelHost? AnfitrionDeTunelesCreado => _tuneles;
 
     /// <summary>El anfitrión de túneles de esta sesión, creándolo la primera vez.</summary>
     private TunnelHost AnfitrionDeTuneles()
@@ -872,7 +928,8 @@ public partial class SessionView
                 ConnectionId,
 
                 new TunnelEditorWindow.Sugerencia(
-                    nombre, local, "localhost", puertoRemoto, AutoIniciar: true))
+                    nombre, local, "localhost", puertoRemoto, AutoIniciar: true),
+                [AnfitrionDeTuneles()])
             {
                 Owner = ventana,
             };

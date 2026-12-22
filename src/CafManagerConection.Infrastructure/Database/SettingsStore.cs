@@ -247,6 +247,9 @@ public sealed class AppSettingsService : IAppSettingsService
         await _store.SetAsync(SettingKeys.ClaveDeColorWeb, colores.Web, ct).ConfigureAwait(false);
     }
 
+    /// <summary>Lee las preferencias del terminal, con el historial acotado al máximo permitido.</summary>
+    /// <param name="ct">Token de cancelación.</param>
+    /// <returns>Las preferencias guardadas; lo que falta toma el valor por omisión.</returns>
     public async Task<TerminalPreferences> GetTerminalPreferencesAsync(CancellationToken ct = default)
     {
         var all = await _store.GetAllAsync(ct).ConfigureAwait(false);
@@ -255,7 +258,7 @@ public sealed class AppSettingsService : IAppSettingsService
         return new TerminalPreferences(
             all.GetValueOrDefault(SettingKeys.TerminalFontFamily, d.FontFamily),
             Int(all, SettingKeys.TerminalFontSize, d.FontSize),
-            Int(all, SettingKeys.TerminalScrollbackLines, d.ScrollbackLines));
+            TerminalPreferences.AcotarHistorial(Int(all, SettingKeys.TerminalScrollbackLines, d.ScrollbackLines)));
     }
 
     public async Task SaveTerminalPreferencesAsync(

@@ -7,69 +7,74 @@ public sealed class HerramientasExternasTests
 {
     private static readonly DestinoRemoto Destino = new("192.0.2.31", 22, "operador");
 
-    [Fact]
-    public void Putty_lleva_usuario_host_y_puerto()
-    {
-        var linea = LineaDeComando.Para(HerramientaExterna.Putty, Destino);
+    private static string[] Argumentos(HerramientaExterna herramienta, DestinoRemoto destino) =>
+        [.. LineaDeComando.Argumentos(herramienta, destino)];
 
-        Assert.Equal("-ssh operador@192.0.2.31 -P 22", linea);
+    private static string Linea(HerramientaExterna herramienta, DestinoRemoto destino) =>
+        string.Join(' ', LineaDeComando.Argumentos(herramienta, destino));
+
+    [Fact]
+    public void Putty_lleva_puerto_usuario_y_el_destino_al_final()
+    {
+        var argumentos = Argumentos(HerramientaExterna.Putty, Destino);
+
+        Assert.Equal(["-ssh", "-P", "22", "-l", "operador", "192.0.2.31"], argumentos);
     }
 
     [Fact]
     public void Putty_siempre_declara_el_protocolo() =>
-        Assert.StartsWith(
-            "-ssh ",
-            LineaDeComando.Para(HerramientaExterna.Putty, Destino),
-            StringComparison.Ordinal);
+        Assert.Equal("-ssh", Argumentos(HerramientaExterna.Putty, Destino)[0]);
 
     [Fact]
     public void Putty_sin_usuario_manda_solo_el_host()
     {
-        var linea = LineaDeComando.Para(
+        var argumentos = Argumentos(
             HerramientaExterna.Putty, new DestinoRemoto("servidor", 2222));
 
-        Assert.Equal("-ssh servidor -P 2222", linea);
+        Assert.Equal(["-ssh", "-P", "2222", "servidor"], argumentos);
     }
 
     [Fact]
-    public void Putty_pasa_la_clave_privada_entre_comillas()
+    public void Putty_pasa_la_clave_privada_como_un_solo_argumento()
     {
-        var linea = LineaDeComando.Para(
+        var argumentos = Argumentos(
             HerramientaExterna.Putty,
             Destino with { RutaDeClave = @"C:\Users\yo\mis llaves\id.ppk" });
 
-        Assert.Contains(@"-i ""C:\Users\yo\mis llaves\id.ppk""", linea, StringComparison.Ordinal);
+        var posicion = Array.IndexOf(argumentos, "-i");
+
+        Assert.Equal(@"C:\Users\yo\mis llaves\id.ppk", argumentos[posicion + 1]);
     }
 
     [Fact]
     public void FileZilla_recibe_una_direccion_sftp()
     {
-        var linea = LineaDeComando.Para(HerramientaExterna.FileZilla, Destino);
+        var argumentos = Argumentos(HerramientaExterna.FileZilla, Destino);
 
-        Assert.Equal("\"sftp://operador@192.0.2.31:22\"", linea);
+        Assert.Equal(["sftp://operador@192.0.2.31:22"], argumentos);
     }
 
     [Fact]
     public void WinScp_recibe_la_direccion_con_barra_final()
     {
-        var linea = LineaDeComando.Para(HerramientaExterna.WinScp, Destino);
+        var argumentos = Argumentos(HerramientaExterna.WinScp, Destino);
 
-        Assert.Equal("\"sftp://operador@192.0.2.31:22/\"", linea);
+        Assert.Equal(["sftp://operador@192.0.2.31:22/"], argumentos);
     }
 
     [Fact]
     public void Sin_usuario_la_direccion_no_lleva_arroba()
     {
-        var linea = LineaDeComando.Para(
+        var argumentos = Argumentos(
             HerramientaExterna.FileZilla, new DestinoRemoto("servidor", 22));
 
-        Assert.Equal("\"sftp://servidor:22\"", linea);
+        Assert.Equal(["sftp://servidor:22"], argumentos);
     }
 
     [Fact]
     public void El_usuario_se_escapa_dentro_de_la_direccion()
     {
-        var linea = LineaDeComando.Para(
+        var linea = Linea(
             HerramientaExterna.FileZilla, Destino with { Usuario = @"DOMINIO\operador" });
 
         Assert.Contains("DOMINIO%5Coperador@", linea, StringComparison.Ordinal);
@@ -83,7 +88,7 @@ public sealed class HerramientasExternasTests
     [InlineData(HerramientaExterna.Mstsc)]
     public void Ninguna_linea_lleva_banderas_de_contrasena(HerramientaExterna herramienta)
     {
-        var linea = LineaDeComando.Para(herramienta, Destino);
+        var linea = Linea(herramienta, Destino);
 
         Assert.DoesNotContain("-pw", linea, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("-pwfile", linea, StringComparison.OrdinalIgnoreCase);
@@ -117,18 +122,18 @@ public sealed class HerramientasExternasTests
     [Fact]
     public void WinScp_recibe_la_clave_privada_despues_de_la_direccion()
     {
-        var linea = LineaDeComando.Para(
+        var argumentos = Argumentos(
             HerramientaExterna.WinScp,
             Destino with { RutaDeClave = @"C:\claves\id.ppk" });
 
         Assert.Equal(
-            @"""sftp://operador@192.0.2.31:22/"" /privatekey=""C:\claves\id.ppk""", linea);
+            ["sftp://operador@192.0.2.31:22/", @"/privatekey=C:\claves\id.ppk"], argumentos);
     }
 
     [Fact]
     public void WinScp_sin_clave_no_menciona_el_parametro()
     {
-        var linea = LineaDeComando.Para(HerramientaExterna.WinScp, Destino);
+        var linea = Linea(HerramientaExterna.WinScp, Destino);
 
         Assert.DoesNotContain("/privatekey", linea, StringComparison.OrdinalIgnoreCase);
     }
@@ -136,66 +141,67 @@ public sealed class HerramientasExternasTests
     [Fact]
     public void WinScp_conserva_entera_una_ruta_de_clave_con_espacios()
     {
-        var linea = LineaDeComando.Para(
+        var argumentos = Argumentos(
             HerramientaExterna.WinScp,
             Destino with { RutaDeClave = @"C:\Users\Mi Usuario\.ssh\id_rsa" });
 
-        Assert.EndsWith(
-            @" /privatekey=""C:\Users\Mi Usuario\.ssh\id_rsa""",
-            linea,
-            StringComparison.Ordinal);
+        Assert.Equal(@"/privatekey=C:\Users\Mi Usuario\.ssh\id_rsa", argumentos[^1]);
     }
 
     [Fact]
     public void WinScp_sin_usuario_con_puerto_propio_y_clave()
     {
-        var linea = LineaDeComando.Para(
+        var argumentos = Argumentos(
             HerramientaExterna.WinScp,
             new DestinoRemoto("servidor", 2222, RutaDeClave: @"D:\k\id.ppk"));
 
-        Assert.Equal(@"""sftp://servidor:2222/"" /privatekey=""D:\k\id.ppk""", linea);
+        Assert.Equal(["sftp://servidor:2222/", @"/privatekey=D:\k\id.ppk"], argumentos);
     }
 
     [Fact]
     public void FileZilla_no_recibe_la_clave_privada()
     {
-        var linea = LineaDeComando.Para(
+        var argumentos = Argumentos(
             HerramientaExterna.FileZilla,
             Destino with { RutaDeClave = @"C:\claves\id.ppk" });
 
-        Assert.Equal("\"sftp://operador@192.0.2.31:22\"", linea);
-        Assert.DoesNotContain("id.ppk", linea, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(["sftp://operador@192.0.2.31:22"], argumentos);
+        Assert.DoesNotContain(argumentos, a => a.Contains("id.ppk", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
     public void FileZilla_sin_usuario_con_puerto_propio_y_clave_solo_lleva_el_destino()
     {
-        var linea = LineaDeComando.Para(
+        var argumentos = Argumentos(
             HerramientaExterna.FileZilla,
             new DestinoRemoto("servidor", 2222, RutaDeClave: @"D:\k\id.ppk"));
 
-        Assert.Equal("\"sftp://servidor:2222\"", linea);
+        Assert.Equal(["sftp://servidor:2222"], argumentos);
     }
 
     [Fact]
     public void Putty_con_puerto_propio_y_clave_manda_todo_en_orden()
     {
-        var linea = LineaDeComando.Para(
+        var argumentos = Argumentos(
             HerramientaExterna.Putty,
             new DestinoRemoto("servidor", 2222, "operador", @"C:\Users\Mi Usuario\.ssh\id_rsa"));
 
         Assert.Equal(
-            @"-ssh operador@servidor -P 2222 -i ""C:\Users\Mi Usuario\.ssh\id_rsa""", linea);
+            [
+                "-ssh", "-P", "2222", "-i", @"C:\Users\Mi Usuario\.ssh\id_rsa",
+                "-l", "operador", "servidor",
+            ],
+            argumentos);
     }
 
     [Fact]
     public void Putty_sin_usuario_y_con_clave_manda_host_y_clave()
     {
-        var linea = LineaDeComando.Para(
+        var argumentos = Argumentos(
             HerramientaExterna.Putty,
             new DestinoRemoto("servidor", 22, RutaDeClave: @"D:\k\id.ppk"));
 
-        Assert.Equal(@"-ssh servidor -P 22 -i ""D:\k\id.ppk""", linea);
+        Assert.Equal(["-ssh", "-P", "22", "-i", @"D:\k\id.ppk", "servidor"], argumentos);
     }
 
     [Theory]
@@ -206,7 +212,7 @@ public sealed class HerramientasExternasTests
     public void Con_clave_ninguna_linea_lleva_contrasena_ni_frase_de_paso(
         HerramientaExterna herramienta)
     {
-        var linea = LineaDeComando.Para(
+        var linea = Linea(
             herramienta,
             Destino with { RutaDeClave = @"C:\Users\Mi Usuario\.ssh\id_rsa" });
 
@@ -221,12 +227,57 @@ public sealed class HerramientasExternasTests
     [Fact]
     public void La_clave_es_lo_unico_que_el_destino_agrega_a_la_linea()
     {
-        var conClave = LineaDeComando.Para(
+        var conClave = Argumentos(
             HerramientaExterna.WinScp, Destino with { RutaDeClave = @"C:\claves\id.ppk" });
 
-        var sinClave = LineaDeComando.Para(HerramientaExterna.WinScp, Destino);
+        var sinClave = Argumentos(HerramientaExterna.WinScp, Destino);
 
-        Assert.StartsWith(sinClave, conClave, StringComparison.Ordinal);
+        Assert.Equal(sinClave, conClave.Take(sinClave.Length));
+        Assert.Equal(sinClave.Length + 1, conClave.Length);
+    }
+
+    [Fact]
+    public void Putty_deja_el_usuario_hostil_en_un_solo_argumento_tras_la_opcion_de_usuario()
+    {
+        const string hostil = @"x -m C:\datos\notas.txt -l y";
+
+        var argumentos = Argumentos(HerramientaExterna.Putty, Destino with { Usuario = hostil });
+
+        Assert.Equal(["-ssh", "-P", "22", "-l", hostil, "192.0.2.31"], argumentos);
+        Assert.Single(argumentos, a => a == "-l");
+        Assert.DoesNotContain("-m", argumentos);
+    }
+
+    [Fact]
+    public void Putty_deja_siempre_el_destino_al_final()
+    {
+        var argumentos = Argumentos(
+            HerramientaExterna.Putty,
+            new DestinoRemoto("192.0.2.31", 2222, "operador", @"D:\k\id.ppk"));
+
+        Assert.Equal("192.0.2.31", argumentos[^1]);
+    }
+
+    [Fact]
+    public void WinScp_deja_la_ruta_de_clave_con_comillas_en_un_solo_argumento()
+    {
+        const string hostil = "C:\\k.ppk\" -m \"C:\\datos\\notas.txt";
+
+        var argumentos = Argumentos(HerramientaExterna.WinScp, Destino with { RutaDeClave = hostil });
+
+        Assert.Equal(2, argumentos.Length);
+        Assert.Equal($"/privatekey={hostil}", argumentos[1]);
+    }
+
+    [Fact]
+    public void Putty_deja_la_ruta_de_clave_con_comillas_en_un_solo_argumento()
+    {
+        const string hostil = "C:\\k.ppk\" -m \"C:\\datos\\notas.txt";
+
+        var argumentos = Argumentos(HerramientaExterna.Putty, Destino with { RutaDeClave = hostil });
+
+        Assert.Equal(hostil, argumentos[Array.IndexOf(argumentos, "-i") + 1]);
+        Assert.Single(argumentos, a => a == "-i");
     }
 
     [Fact]
@@ -350,18 +401,30 @@ public sealed class HerramientasExternasTests
     [Fact]
     public void Mstsc_lleva_host_y_puerto()
     {
-        var linea = LineaDeComando.Para(
+        var argumentos = Argumentos(
             HerramientaExterna.Mstsc, new DestinoRemoto("srv", 3390, "operador"));
 
-        Assert.Equal("/v:srv:3390", linea);
+        Assert.Equal(["/v:srv:3390"], argumentos);
     }
 
     [Fact]
     public void Mstsc_no_lleva_el_usuario()
     {
-        var linea = LineaDeComando.Para(HerramientaExterna.Mstsc, Destino);
+        var linea = Linea(HerramientaExterna.Mstsc, Destino);
 
         Assert.DoesNotContain("operador", linea, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("2001:db8::1", "/v:[2001:db8::1]:3389")]
+    [InlineData("[2001:db8::1]", "/v:[2001:db8::1]:3389")]
+    [InlineData("192.0.2.20", "/v:192.0.2.20:3389")]
+    [InlineData("servidor.example.com", "/v:servidor.example.com:3389")]
+    public void Mstsc_pone_entre_corchetes_el_host_ipv6(string host, string esperado)
+    {
+        var argumentos = Argumentos(HerramientaExterna.Mstsc, new DestinoRemoto(host, 3389));
+
+        Assert.Equal([esperado], argumentos);
     }
 
     [Fact]

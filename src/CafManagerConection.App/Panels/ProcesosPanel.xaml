@@ -14,6 +14,11 @@
             <Setter Property="TextAlignment" Value="Right" />
         </Style>
 
+        <Style x:Key="ContenedorDeProceso" TargetType="TreeViewItem"
+               BasedOn="{StaticResource {x:Type TreeViewItem}}">
+            <Setter Property="IsSelected" Value="{Binding Seleccionado, Mode=TwoWay}" />
+        </Style>
+
     </UserControl.Resources>
 
     <DockPanel Background="{DynamicResource Fondo}">
@@ -117,9 +122,11 @@
                 </Grid>
             </Border>
 
-            <TreeView x:Name="_arbol" BorderThickness="0">
+            <TreeView x:Name="_arbol" BorderThickness="0"
+                      ItemContainerStyle="{StaticResource ContenedorDeProceso}">
                 <TreeView.ItemTemplate>
-                    <HierarchicalDataTemplate ItemsSource="{Binding Hijos}">
+                    <HierarchicalDataTemplate ItemsSource="{Binding Hijos}"
+                                              ItemContainerStyle="{StaticResource ContenedorDeProceso}">
                         <Border Background="Transparent" ToolTip="{Binding Ayuda}"
                                 MouseLeftButtonDown="AlProcesoDobleClic">
                             <Grid>

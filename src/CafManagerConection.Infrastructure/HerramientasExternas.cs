@@ -40,7 +40,13 @@ public sealed record DestinoRemoto(
 
 public static class LineaDeComando
 {
-    public static string Para(HerramientaExterna herramienta, DestinoRemoto destino)
+    /// <summary>Arma los argumentos con que se abre la herramienta, uno por elemento y sin comillas a mano: quien lanza el proceso los cita.</summary>
+    /// <param name="herramienta">La herramienta externa.</param>
+    /// <param name="destino">El servidor, el puerto, el usuario y la clave, nunca la contraseña.</param>
+    /// <returns>Los argumentos en el orden en que se pasan al proceso; el destino de PuTTY va al final.</returns>
+    /// <exception cref="ArgumentNullException">Si falta el destino.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Si la herramienta no está soportada.</exception>
+    public static IReadOnlyList<string> Argumentos(HerramientaExterna herramienta, DestinoRemoto destino)
     {
         ArgumentNullException.ThrowIfNull(destino);
 
@@ -54,39 +60,64 @@ public static class LineaDeComando
         };
     }
 
-    // <c>-ssh</c> explícito: sin el protocolo, PuTTY abre con lo que tenga por omisión, que puede ser Telnet o una sesión guardada.
-    private static string Putty(DestinoRemoto d)
+    /// <summary>Arma los argumentos de PuTTY con <c>-ssh</c> explícito, puerto, clave y usuario, y el host al final.</summary>
+    /// <param name="d">El destino a abrir.</param>
+    /// <returns>Los argumentos de PuTTY.</returns>
+    private static List<string> Putty(DestinoRemoto d)
     {
-        var partes = new List<string> { "-ssh" };
-
-        partes.Add(string.IsNullOrWhiteSpace(d.Usuario) ? d.Host : $"{d.Usuario}@{d.Host}");
-        partes.Add("-P");
-        partes.Add(d.Puerto.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var argumentos = new List<string>
+        {
+            "-ssh",
+            "-P",
+            d.Puerto.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        };
 
         if (!string.IsNullOrWhiteSpace(d.RutaDeClave))
         {
-            partes.Add("-i");
-            partes.Add(Citar(d.RutaDeClave));
+            argumentos.Add("-i");
+            argumentos.Add(d.RutaDeClave);
         }
 
-        return string.Join(' ', partes);
+        if (!string.IsNullOrWhiteSpace(d.Usuario))
+        {
+            argumentos.Add("-l");
+            argumentos.Add(d.Usuario);
+        }
+
+        argumentos.Add(d.Host);
+
+        return argumentos;
     }
 
-    // Sin usuario: mstsc no lo toma en el destino, lo pide su propio cuadro de credenciales.
-    private static string Mstsc(DestinoRemoto d) => $"/v:{d.Host}:{d.Puerto}";
+    /// <summary>Arma el destino de mstsc, que no lleva usuario porque lo pide su propio cuadro de credenciales.</summary>
+    /// <param name="d">El destino a abrir.</param>
+    /// <returns>El argumento <c>/v:</c> con el host entre corchetes si es IPv6.</returns>
+    private static List<string> Mstsc(DestinoRemoto d) => [$"/v:{HostConCorchetes(d.Host)}:{d.Puerto}"];
 
-    // Sin clave: FileZilla no la toma por línea de comandos y escribirla en su configuración está prohibido.
-    private static string FileZilla(DestinoRemoto d) => Url(d);
+    /// <summary>Arma la dirección sftp de FileZilla, que no lleva clave porque no la toma por línea de comandos.</summary>
+    /// <param name="d">El destino a abrir.</param>
+    /// <returns>La dirección sftp como único argumento.</returns>
+    private static List<string> FileZilla(DestinoRemoto d) => [Url(d)];
 
-    private static string WinScp(DestinoRemoto d)
+    /// <summary>Arma la dirección sftp de WinSCP y, si hay clave, el parámetro <c>/privatekey=</c>.</summary>
+    /// <param name="d">El destino a abrir.</param>
+    /// <returns>La dirección con barra final y, si corresponde, la clave privada.</returns>
+    private static List<string> WinScp(DestinoRemoto d)
     {
-        var direccion = Url(d, barraFinal: true);
+        var argumentos = new List<string> { Url(d, barraFinal: true) };
 
-        return string.IsNullOrWhiteSpace(d.RutaDeClave)
-            ? direccion
-            : $"{direccion} /privatekey={Citar(d.RutaDeClave)}";
+        if (!string.IsNullOrWhiteSpace(d.RutaDeClave))
+        {
+            argumentos.Add($"/privatekey={d.RutaDeClave}");
+        }
+
+        return argumentos;
     }
 
+    /// <summary>Arma la dirección sftp con el usuario escapado para que viaje como parte de la dirección.</summary>
+    /// <param name="d">El destino a abrir.</param>
+    /// <param name="barraFinal">Si la dirección termina en barra.</param>
+    /// <returns>La dirección sftp sin comillas.</returns>
     private static string Url(DestinoRemoto d, bool barraFinal = false)
     {
         var credencial = string.IsNullOrWhiteSpace(d.Usuario)
@@ -95,10 +126,16 @@ public static class LineaDeComando
 
         var final = barraFinal ? "/" : string.Empty;
 
-        return Citar($"sftp://{credencial}{d.Host}:{d.Puerto}{final}");
+        return $"sftp://{credencial}{d.Host}:{d.Puerto}{final}";
     }
 
-    private static string Citar(string valor) => $"\"{valor}\"";
+    /// <summary>Pone entre corchetes un host IPv6 para que sus dos puntos no se confundan con los del puerto.</summary>
+    /// <param name="host">El host tal como se guardó.</param>
+    /// <returns>El host con corchetes si tiene dos puntos y aún no los lleva; si no, el mismo host.</returns>
+    private static string HostConCorchetes(string host) =>
+        host.Contains(':', StringComparison.Ordinal) && !host.StartsWith('[')
+            ? $"[{host}]"
+            : host;
 }
 
 [SupportedOSPlatform("windows")]

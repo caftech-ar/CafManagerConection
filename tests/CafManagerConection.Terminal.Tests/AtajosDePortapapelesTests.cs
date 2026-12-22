@@ -42,8 +42,6 @@ public sealed class AtajosDePortapapelesTests
     [Theory]
     [InlineData(Keys.PageUp, false, true, (int)Accion.HistorialPaginaArriba)]
     [InlineData(Keys.PageDown, false, true, (int)Accion.HistorialPaginaAbajo)]
-    [InlineData(Keys.PageUp, true, false, (int)Accion.HistorialLineaArriba)]
-    [InlineData(Keys.PageDown, true, false, (int)Accion.HistorialLineaAbajo)]
     [InlineData(Keys.PageUp, true, true, (int)Accion.HistorialAlPrincipio)]
     [InlineData(Keys.PageDown, true, true, (int)Accion.HistorialAlFinal)]
     [InlineData(Keys.Home, true, true, (int)Accion.HistorialAlPrincipio)]
@@ -56,6 +54,32 @@ public sealed class AtajosDePortapapelesTests
     [InlineData(Keys.End)]
     public void Ctrl_sin_Shift_en_Inicio_y_Fin_va_al_servidor(Keys tecla) =>
         Assert.Equal(Accion.AlServidor, Decidir(tecla, control: true));
+
+    /// <summary>Ctrl+RePág y Ctrl+AvPág cambian de ventana en tmux y de pestaña en vim o mc: la aplicación no se las queda.</summary>
+    [Theory]
+    [InlineData(Keys.PageUp)]
+    [InlineData(Keys.PageDown)]
+    public void Ctrl_RePag_y_Ctrl_AvPag_van_al_servidor(Keys tecla) =>
+        Assert.Equal(Accion.AlServidor, Decidir(tecla, control: true));
+
+    /// <summary>El teclado ya sabe generar la secuencia con la modificadora de Ctrl.</summary>
+    [Theory]
+    [InlineData(Keys.PageUp, "\x1b[5;5~")]
+    [InlineData(Keys.PageDown, "\x1b[6;5~")]
+    public void Ctrl_RePag_y_Ctrl_AvPag_generan_su_secuencia(Keys tecla, string esperada)
+    {
+        var bytes = KeyboardMapper.Map(tecla, control: true, alt: false, shift: false, applicationCursor: false);
+
+        Assert.Equal(System.Text.Encoding.ASCII.GetBytes(esperada), bytes);
+    }
+
+    /// <summary>El zoom con Ctrl+-, Ctrl++ y Ctrl+0 no tiene un byte que mandar: la aplicación se las queda sin quitarle nada al servidor.</summary>
+    [Theory]
+    [InlineData(Keys.OemMinus)]
+    [InlineData(Keys.Oemplus)]
+    [InlineData(Keys.D0)]
+    public void El_zoom_no_genera_bytes_para_el_servidor(Keys tecla) =>
+        Assert.Null(KeyboardMapper.Map(tecla, control: true, alt: false, shift: false, applicationCursor: false));
 
     /// <summary>La lista es cerrada: todo lo que no está reservado llega al servidor.</summary>
     [Theory]

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Runtime.Versioning;
 using System.Windows;
@@ -18,6 +19,8 @@ public partial class FilesPanel : UserControl
     private readonly ObservableCollection<NodoRemoto> _raices = [];
 
     private NodoRemoto? _raiz;
+    private NodoRemoto? _carpetaConFallo;
+    private Task _cargaEnCurso = Task.CompletedTask;
 
     public FilesPanel(RemoteFileSession sesion, Func<string> nombreConexion)
     {
@@ -27,8 +30,12 @@ public partial class FilesPanel : UserControl
         InitializeComponent();
 
         _arbol.ItemsSource = _raices;
+
+        DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock))
+            .AddValueChanged(_resumen, (_, _) => _resumen.ToolTip = null);
     }
 
+    /// <summary>Abre la conexión SFTP y muestra la carpeta de inicio; si falla, deja a la vista el motivo y el botón para reconectar.</summary>
     public async Task IniciarAsync()
     {
         var error = await _sesion.ConnectAsync().ConfigureAwait(true);
@@ -36,8 +43,11 @@ public partial class FilesPanel : UserControl
         if (error is not null)
         {
             _resumen.Text = error;
+            _botonReconectar.Visibility = Visibility.Visible;
             return;
         }
+
+        _botonReconectar.Visibility = Visibility.Collapsed;
 
         _raiz = Vigilado(new NodoRemoto(_sesion.HomeDirectory, _sesion.HomeDirectory, true));
         _raices.Clear();
@@ -53,17 +63,49 @@ public partial class FilesPanel : UserControl
         return nodo;
     }
 
-    private async void AlSolicitarCarga(object? sender, EventArgs e)
+    /// <summary>Empieza a leer la carpeta que pidió su contenido y guarda esa lectura para poder esperarla.</summary>
+    /// <param name="sender">La carpeta que pidió la carga.</param>
+    /// <param name="e">Datos del evento, que acá no se usan.</param>
+    private void AlSolicitarCarga(object? sender, EventArgs e)
     {
         if (sender is NodoRemoto carpeta)
         {
-            await CargarAsync(carpeta).ConfigureAwait(true);
+            _cargaEnCurso = CargarSinFallarAsync(carpeta);
         }
     }
 
+    /// <summary>Lee una carpeta y muestra en el resumen cualquier fallo en lugar de dejarlo escapar a la aplicación.</summary>
+    /// <param name="carpeta">La carpeta a leer.</param>
+    private async Task CargarSinFallarAsync(NodoRemoto carpeta)
+    {
+        try
+        {
+            await CargarAsync(carpeta).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            MostrarFalloDeListado(carpeta, ex);
+        }
+    }
+
+    /// <summary>Lee una carpeta y la completa en el árbol; si el listado falla, muestra el motivo en el resumen.</summary>
+    /// <param name="carpeta">La carpeta a leer.</param>
     private async Task CargarAsync(NodoRemoto carpeta)
     {
-        var listado = await _sesion.ListAsync(carpeta.Ruta).ConfigureAwait(true);
+        RemoteListing listado;
+
+        try
+        {
+            listado = await _sesion.ListAsync(carpeta.Ruta).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            MostrarFalloDeListado(carpeta, ex);
+            return;
+        }
+
+        _carpetaConFallo = null;
+        _botonReconectar.Visibility = Visibility.Collapsed;
 
         carpeta.Completar(listado.Entries.Select(entrada => Vigilado(new NodoRemoto(
             entrada.Name,
@@ -79,6 +121,64 @@ public partial class FilesPanel : UserControl
             carpetas,
             listado.Entries.Count - carpetas,
             listado.SymbolicLinksOmitted);
+    }
+
+    /// <summary>Muestra por qué no se pudo leer una carpeta y, si se perdió la conexión, ofrece reconectar.</summary>
+    /// <param name="carpeta">La carpeta que se intentó leer.</param>
+    /// <param name="ex">El fallo del listado.</param>
+    private void MostrarFalloDeListado(NodoRemoto carpeta, Exception ex)
+    {
+        _carpetaConFallo = carpeta;
+        carpeta.MarcarFallo();
+
+        var motivo = RemoteFileSession.Traducir(ex, carpeta.Ruta);
+
+        if (_sesion.IsConnected && motivo != RemoteFileSession.ConexionPerdida)
+        {
+            _resumen.Text = motivo;
+            return;
+        }
+
+        _resumen.Text = ResumenDeListado.ConexionPerdida(carpeta.Ruta);
+        _botonReconectar.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Abre una conexión SFTP nueva sobre el mismo panel y vuelve a leer la carpeta que había fallado.</summary>
+    private async void AlReconectar(object sender, RoutedEventArgs e)
+    {
+        _botonReconectar.IsEnabled = false;
+        _resumen.Text = "Reconectando…";
+
+        try
+        {
+            if (_raiz is null)
+            {
+                await IniciarAsync().ConfigureAwait(true);
+                return;
+            }
+
+            var error = await _sesion.ConnectAsync().ConfigureAwait(true);
+
+            if (error is not null)
+            {
+                _resumen.Text = error;
+                return;
+            }
+
+            _botonReconectar.Visibility = Visibility.Collapsed;
+            var carpeta = _carpetaConFallo ?? CarpetaDeDestino;
+
+            if (carpeta is not { Expandido: true })
+            {
+                _resumen.Text = string.Empty;
+            }
+
+            carpeta?.Recargar();
+        }
+        finally
+        {
+            _botonReconectar.IsEnabled = true;
+        }
     }
 
     private NodoRemoto? Seleccionado =>
@@ -180,33 +280,106 @@ public partial class FilesPanel : UserControl
 
         _progreso.Visibility = Visibility.Visible;
 
-        var enviados = await SubirArchivosAsync(archivos, destino.Ruta).ConfigureAwait(true);
-        var deCarpetas = 0;
+        var fallos = new List<string>();
+        var respuestas = NuevasRespuestasDeConflicto();
+
+        var (enviados, cancelada) = await SubirArchivosAsync(archivos, destino.Ruta, fallos)
+            .ConfigureAwait(true);
+
+        var deCarpetas = cancelada
+            ? 0
+            : await SubirCarpetasAsync(carpetas, destino.Ruta, fallos, respuestas)
+                .ConfigureAwait(true);
+
+        enviados += deCarpetas;
+        cancelada |= respuestas.Cancelado;
+
+        _progreso.Visibility = Visibility.Collapsed;
+
+        destino.Recargar();
+        await _cargaEnCurso.ConfigureAwait(true);
+
+        MostrarResumen(
+            cancelada
+                ? ResumenDeListado.SubidaCancelada(enviados, destino.Ruta)
+                : ResumenDeListado.DeSubida(enviados, destino.Ruta, fallos),
+            ResumenDeListado.DetalleDeFallos(fallos));
+    }
+
+    /// <summary>Muestra el resumen del panel con, si lo hay, un detalle en su ayuda emergente.</summary>
+    /// <param name="texto">La frase que se ve en el panel.</param>
+    /// <param name="detalle">El texto de la ayuda emergente; null si no hay detalle.</param>
+    private void MostrarResumen(string texto, string? detalle = null)
+    {
+        _resumen.Text = texto;
+        _resumen.ToolTip = detalle;
+    }
+
+    /// <summary>Arma las respuestas de una transferencia de carpetas, que preguntan en una ventana sobre este panel.</summary>
+    private RespuestasDeConflicto NuevasRespuestasDeConflicto() =>
+        new(nombre => ConflictWindow.Preguntar(Window.GetWindow(this)!, nombre));
+
+    /// <summary>Adapta las respuestas para que las transferencias, que corren fuera del hilo de interfaz, pregunten en él.</summary>
+    /// <param name="respuestas">Quien contesta y recuerda las elecciones.</param>
+    /// <returns>La consulta que se le pasa a la transferencia de carpeta.</returns>
+    private Func<string, Task<ConflictResolution?>> ConsultaDeConflictos(
+        RespuestasDeConflicto respuestas) =>
+        nombre => Dispatcher.InvokeAsync(() => respuestas.Resolver(nombre)).Task;
+
+    /// <summary>Sube cada carpeta local con su contenido a la carpeta remota, preguntando por los archivos que ya existen.</summary>
+    /// <param name="carpetas">Las rutas locales de las carpetas.</param>
+    /// <param name="destino">La carpeta remota.</param>
+    /// <param name="fallos">Recibe una línea «archivo: motivo» por cada archivo o carpeta que falló.</param>
+    /// <param name="respuestas">Contesta los conflictos y avisa si el usuario canceló, lo que corta con las carpetas que faltan.</param>
+    /// <returns>Cuántos archivos se subieron entre todas.</returns>
+    private async Task<int> SubirCarpetasAsync(
+        IReadOnlyList<string> carpetas,
+        string destino,
+        List<string> fallos,
+        RespuestasDeConflicto respuestas)
+    {
+        var subidos = 0;
 
         foreach (var carpeta in carpetas)
         {
             _resumen.Text = "Subiendo un directorio…";
 
             var resultado = await _sesion
-                .UploadDirectoryAsync(carpeta, destino.Ruta, Avance())
+                .UploadDirectoryAsync(
+                    carpeta, destino, Avance(), resolveConflict: ConsultaDeConflictos(respuestas))
                 .ConfigureAwait(true);
 
-            deCarpetas += resultado.Transferred;
+            subidos += resultado.Transferred;
+            fallos.AddRange(resultado.Failures ?? []);
+
+            if (respuestas.Cancelado)
+            {
+                break;
+            }
 
             if (resultado.Error is not null)
             {
-                _resumen.Text = resultado.Error;
+                fallos.Add($"{NombreDeCarpeta(carpeta)}: {resultado.Error}");
             }
         }
 
-        _progreso.Visibility = Visibility.Collapsed;
-
-        destino.Recargar();
-
-        _resumen.Text = $"{enviados + deCarpetas} archivo(s) subidos a {destino.Ruta}";
+        return subidos;
     }
 
-    private async Task<int> SubirArchivosAsync(IReadOnlyList<string> archivos, string destino)
+    /// <summary>El último tramo de una ruta local, o la ruta entera si no tiene.</summary>
+    /// <param name="ruta">La ruta de la carpeta.</param>
+    private static string NombreDeCarpeta(string ruta) =>
+        Path.GetFileName(Path.TrimEndingDirectorySeparator(ruta)) is { Length: > 0 } nombre
+            ? nombre
+            : ruta;
+
+    /// <summary>Sube los archivos uno por uno, preguntando por los que ya existen y sin subir los que no se pudo consultar.</summary>
+    /// <param name="archivos">Las rutas locales.</param>
+    /// <param name="destino">La carpeta remota.</param>
+    /// <param name="fallos">Recibe una línea «archivo: motivo» por cada archivo que no se subió por un error.</param>
+    /// <returns>Cuántos archivos se subieron y si el usuario canceló en un conflicto, lo que corta la subida completa.</returns>
+    private async Task<(int Enviados, bool Cancelada)> SubirArchivosAsync(
+        IReadOnlyList<string> archivos, string destino, List<string> fallos)
     {
         ConflictResolution? paraTodos = null;
         var enviados = 0;
@@ -216,24 +389,35 @@ public partial class FilesPanel : UserControl
             var nombre = Path.GetFileName(local);
             var remoto = RutaRemota.Combinar(destino, nombre);
 
-            if (_sesion.Exists(remoto))
+            var existencia = await _sesion.ExistsAsync(remoto).ConfigureAwait(true);
+
+            if (existencia.NoSePudoSaber)
+            {
+                fallos.Add($"{nombre}: {existencia.Error}");
+                _resumen.Text = fallos[^1];
+                continue;
+            }
+
+            if (existencia.Existe == true)
             {
                 if (paraTodos is null)
                 {
-                    var (decision, aplicarATodos) = ConflictWindow.Preguntar(
-                        Window.GetWindow(this)!, nombre);
-
-                    if (aplicarATodos)
+                    if (ConflictWindow.Preguntar(Window.GetWindow(this)!, nombre) is not { } respuesta)
                     {
-                        paraTodos = decision;
+                        return (enviados, true);
                     }
 
-                    if (decision == ConflictResolution.Skip)
+                    if (respuesta.ApplyToAll)
+                    {
+                        paraTodos = respuesta.Resolution;
+                    }
+
+                    if (respuesta.Resolution == ConflictResolution.Skip)
                     {
                         continue;
                     }
 
-                    if (decision == ConflictResolution.KeepBoth)
+                    if (respuesta.Resolution == ConflictResolution.KeepBoth)
                     {
                         remoto = RutaRemota.Combinar(destino, SinPisar(nombre));
                     }
@@ -263,11 +447,12 @@ public partial class FilesPanel : UserControl
             }
             else
             {
-                _resumen.Text = $"{nombre}: {resultado.Error}";
+                fallos.Add($"{nombre}: {resultado.Error}");
+                _resumen.Text = fallos[^1];
             }
         }
 
-        return enviados;
+        return (enviados, false);
     }
 
     private async void AlBajar(object sender, RoutedEventArgs e)
@@ -308,6 +493,8 @@ public partial class FilesPanel : UserControl
             : $"{nodo.Nombre}: {resultado.Error}";
     }
 
+    /// <summary>Baja una carpeta del servidor a la que elija el usuario e informa cuántos archivos guardó y cuántas entradas omitió.</summary>
+    /// <param name="carpeta">La carpeta remota.</param>
     private async Task BajarCarpetaAsync(NodoRemoto carpeta)
     {
         var dialogo = new Microsoft.Win32.OpenFolderDialog
@@ -323,18 +510,66 @@ public partial class FilesPanel : UserControl
         _progreso.Visibility = Visibility.Visible;
         _resumen.Text = $"Bajando {carpeta.Nombre}…";
 
+        var respuestas = NuevasRespuestasDeConflicto();
+
         var resultado = await _sesion
-            .DownloadDirectoryAsync(carpeta.Ruta, dialogo.FolderName, Avance())
+            .DownloadDirectoryAsync(
+                carpeta.Ruta,
+                dialogo.FolderName,
+                Avance(),
+                resolveConflict: ConsultaDeConflictos(respuestas))
             .ConfigureAwait(true);
 
         _progreso.Visibility = Visibility.Collapsed;
 
-        _resumen.Text = resultado.Error is not null
-            ? $"{carpeta.Nombre}: {resultado.Error}"
-            : $"{resultado.Transferred} archivo(s) guardados en {dialogo.FolderName}";
+        var fallos = resultado.Failures ?? [];
+
+        if (respuestas.Cancelado)
+        {
+            MostrarResumen(
+                ResumenDeListado.BajadaCancelada(resultado.Transferred, dialogo.FolderName),
+                ResumenDeListado.DetalleDeFallos(fallos));
+            return;
+        }
+
+        MostrarResumen(
+            resultado.Error is not null
+                ? $"{carpeta.Nombre}: {resultado.Error}"
+                : ResumenDeListado.DeBajada(
+                    resultado.Transferred, dialogo.FolderName, resultado.Omitted, fallos),
+            ResumenDeListado.DetalleDeFallos(fallos));
     }
 
     private void AlActualizar(object sender, RoutedEventArgs e) => CarpetaDeDestino?.Recargar();
+
+    /// <summary>Pide un nombre y, mientras no sirva para una entrada del servidor, muestra el motivo y lo vuelve a pedir con lo escrito.</summary>
+    /// <param name="titulo">Título del cuadro.</param>
+    /// <param name="etiqueta">Rótulo del campo.</param>
+    /// <param name="valorInicial">Texto con el que abre el campo.</param>
+    /// <returns>El nombre válido, o null si el usuario canceló.</returns>
+    private string? PedirNombreValido(string titulo, string etiqueta, string valorInicial = "")
+    {
+        var ventana = Window.GetWindow(this)!;
+        var propuesto = valorInicial;
+
+        while (true)
+        {
+            var escrito = TextPromptWindow.Pedir(ventana, titulo, etiqueta, propuesto);
+
+            if (escrito is null)
+            {
+                return null;
+            }
+
+            if (NombreDeEntradaRemota.MotivoDeRechazo(escrito) is not { } motivo)
+            {
+                return escrito;
+            }
+
+            Dialogos.Advertir(ventana, titulo, motivo);
+            propuesto = escrito;
+        }
+    }
 
     private async void AlCrearCarpeta(object sender, RoutedEventArgs e)
     {
@@ -343,8 +578,7 @@ public partial class FilesPanel : UserControl
             return;
         }
 
-        var nombre = TextPromptWindow.Pedir(
-            Window.GetWindow(this)!, "Nueva carpeta", "Nombre de la carpeta");
+        var nombre = PedirNombreValido("Nueva carpeta", "Nombre de la carpeta");
 
         if (nombre is null)
         {
@@ -370,8 +604,7 @@ public partial class FilesPanel : UserControl
             return;
         }
 
-        var nombre = TextPromptWindow.Pedir(
-            Window.GetWindow(this)!, "Renombrar", "Nuevo nombre", nodo.Nombre);
+        var nombre = PedirNombreValido("Renombrar", "Nuevo nombre", nodo.Nombre);
 
         if (nombre is null || nombre == nodo.Nombre)
         {
@@ -423,14 +656,7 @@ public partial class FilesPanel : UserControl
         new(avance => _progreso.Value = avance.Percent);
 
     /// <summary>Agrega un sufijo al nombre para no pisar lo que ya está.</summary>
-    private static string SinPisar(string nombre)
-    {
-        var baseNombre = Path.GetFileNameWithoutExtension(nombre);
-        var extension = Path.GetExtension(nombre);
-        var sello = DateTimeOffset.Now.ToString("yyyyMMdd-HHmmss");
-
-        return $"{baseNombre} ({sello}){extension}";
-    }
+    private static string SinPisar(string nombre) => NombreSinPisar.Para(nombre, DateTimeOffset.Now);
 
     private static string Tamano(long bytes)
     {

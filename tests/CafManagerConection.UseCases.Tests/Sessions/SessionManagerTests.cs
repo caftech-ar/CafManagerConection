@@ -433,19 +433,74 @@ public sealed class SessionManagerTests
     }
 
     [Fact]
-    public async Task La_duracion_se_mide_desde_que_se_abrio_la_sesion()
+    public async Task La_duracion_se_mide_desde_que_conecto_la_sesion()
     {
         var banco = new Banco();
+        banco.Anfitrion.Preparar(new SuperficieFalsa { EstadoAlConectar = SessionState.Connecting });
         var gestor = banco.Crear();
 
         var abierta = await gestor.OpenAsync(banco.Conexion.Id);
-        var inicio = banco.Reloj.GetUtcNow();
+        banco.Reloj.Avanzar(TimeSpan.FromSeconds(10));
+        var conectadaEn = banco.Reloj.GetUtcNow();
+        banco.Anfitrion.Creadas[^1].Avisar(SessionState.Connected);
 
         banco.Reloj.Avanzar(TimeSpan.FromSeconds(90));
         await gestor.CloseAsync(abierta.Value);
 
-        Assert.Equal(inicio, banco.Historial.Anotados[0].AttemptedAt);
-        Assert.Equal(90, banco.Historial.Anotados[0].DurationSeconds);
+        var anotado = Assert.Single(banco.Historial.Anotados);
+        Assert.Equal(conectadaEn, anotado.AttemptedAt);
+        Assert.Equal(90, anotado.DurationSeconds);
+    }
+
+    [Fact]
+    public async Task Una_sesion_que_fallo_y_conecto_en_el_reintento_anota_el_fallo_y_el_exito()
+    {
+        var banco = new Banco();
+        var superficie = new SuperficieFalsa { FalloAlConectar = new TimeoutException("no respondió") };
+        banco.Anfitrion.Preparar(superficie);
+        var gestor = banco.Crear();
+
+        var abierta = await gestor.OpenAsync(banco.Conexion.Id);
+        var apertura = banco.Reloj.GetUtcNow();
+
+        banco.Reloj.Avanzar(TimeSpan.FromMinutes(5));
+        var conectadaEn = banco.Reloj.GetUtcNow();
+        superficie.Avisar(SessionState.Connected);
+
+        banco.Reloj.Avanzar(TimeSpan.FromHours(1));
+        await gestor.CloseAsync(abierta.Value);
+
+        Assert.Equal(2, banco.Historial.Anotados.Count);
+
+        var fallo = Assert.Single(banco.Historial.Anotados, a => a.Outcome == ConnectionOutcome.Failed);
+        Assert.Equal(apertura, fallo.AttemptedAt);
+        Assert.Null(fallo.DurationSeconds);
+
+        var exito = Assert.Single(banco.Historial.Anotados, a => a.Outcome == ConnectionOutcome.Success);
+        Assert.Equal(conectadaEn, exito.AttemptedAt);
+        Assert.Equal(3600, exito.DurationSeconds);
+        Assert.Null(exito.FailureReason);
+    }
+
+    [Fact]
+    public async Task Cerrar_todo_anota_el_exito_de_una_sesion_que_fallo_y_luego_conecto()
+    {
+        var banco = new Banco();
+        var superficie = new SuperficieFalsa { FalloAlConectar = new TimeoutException("no respondió") };
+        banco.Anfitrion.Preparar(superficie);
+        var gestor = banco.Crear();
+
+        await gestor.OpenAsync(banco.Conexion.Id);
+        superficie.Avisar(SessionState.Connected);
+
+        banco.Reloj.Avanzar(TimeSpan.FromMinutes(2));
+        gestor.CloseAll();
+
+        Assert.Equal(2, banco.Historial.Anotados.Count);
+        Assert.Contains(banco.Historial.Anotados, a => a.Outcome == ConnectionOutcome.Failed);
+        Assert.Contains(
+            banco.Historial.Anotados,
+            a => a.Outcome == ConnectionOutcome.Success && a.DurationSeconds == 120);
     }
 
     [Fact]

@@ -98,6 +98,40 @@ public sealed class SshResizeTests
     }
 
     [PruebaDeIntegracionSsh]
+    public async Task Un_tamano_pedido_antes_de_conectar_llega_al_servidor()
+    {
+        var (sesion, salida) = Armar(columnas: 100, filas: 30);
+        await using var _s = sesion;
+
+        sesion.Resize(columns: 132, rows: 43);
+
+        using var credencial = ServidorDePrueba.Credencial();
+        await sesion.ConnectAsync(credencial);
+
+        var tamano = await PreguntarTamano(sesion, salida, "PREVIO");
+
+        Assert.True(tamano.HasValue, $"El servidor no contestó el tamaño. Recibido:\n{salida}");
+        Assert.Equal((43, 132), tamano!.Value);
+    }
+
+    [PruebaDeIntegracionSsh]
+    public async Task Un_tamano_igual_al_de_la_peticion_antes_de_conectar_no_cambia_nada()
+    {
+        var (sesion, salida) = Armar(columnas: 100, filas: 30);
+        await using var _s = sesion;
+
+        sesion.Resize(columns: 100, rows: 30);
+
+        using var credencial = ServidorDePrueba.Credencial();
+        await sesion.ConnectAsync(credencial);
+
+        var tamano = await PreguntarTamano(sesion, salida, "IGUAL");
+
+        Assert.True(tamano.HasValue, $"El servidor no contestó el tamaño. Recibido:\n{salida}");
+        Assert.Equal((30, 100), tamano!.Value);
+    }
+
+    [PruebaDeIntegracionSsh]
     public async Task Redimensionar_una_sesion_que_no_esta_conectada_no_rompe()
     {
         var (sesion, _) = Armar(columnas: 80, filas: 24);

@@ -59,6 +59,10 @@ public static class Dialogos
     public static void Informar(Window owner, string titulo, string mensaje) =>
         Views.MessageWindow.Avisar(owner, titulo, mensaje);
 
+    /// <summary>Muestra una advertencia con su icono, distinta de un aviso informativo.</summary>
+    /// <param name="owner">Ventana sobre la que se abre.</param>
+    /// <param name="titulo">Título de la ventana.</param>
+    /// <param name="mensaje">Lo que se advierte.</param>
     public static void Advertir(Window owner, string titulo, string mensaje) =>
-        Views.MessageWindow.Avisar(owner, titulo, mensaje);
+        Views.MessageWindow.Advertir(owner, titulo, mensaje);
 }

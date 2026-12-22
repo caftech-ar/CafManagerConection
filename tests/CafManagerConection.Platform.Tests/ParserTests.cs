@@ -417,6 +417,630 @@ public class NginxConfigParserTests
         Assert.Equal(esperado[0].ListenPorts, sitios[0].ListenPorts);
         Assert.Equal(esperado[0].DocumentRoot, sitios[0].DocumentRoot);
     }
+
+    private static NginxSite UnSitio(string configuracion) =>
+        Assert.Single(NginxConfigParser.Parse(configuracion));
+
+    [Fact]
+    public void Un_comentario_al_final_de_listen_no_deja_los_puertos_vacios()
+    {
+        var sitio = UnSitio("server {\n    listen 80; # http\n    server_name app.example.com;\n}");
+
+        Assert.Equal(new[] { 80 }, sitio.ListenPorts);
+    }
+
+    [Fact]
+    public void Un_comentario_al_final_de_server_name_no_entra_en_los_nombres()
+    {
+        var sitio = UnSitio(
+            "server {\n    server_name app.example.com www.example.com; # prod\n}");
+
+        Assert.Equal(new[] { "app.example.com", "www.example.com" }, sitio.ServerNames);
+    }
+
+    [Fact]
+    public void Un_comentario_al_final_de_root_no_entra_en_la_raiz()
+    {
+        var sitio = UnSitio("server {\n    server_name a.example.com;\n    root /var/www/app; # web\n}");
+
+        Assert.Equal("/var/www/app", sitio.DocumentRoot);
+    }
+
+    [Fact]
+    public void Un_numeral_dentro_de_una_palabra_no_abre_comentario()
+    {
+        var sitio = UnSitio("server {\n    server_name a.example.com;\n    root /var/www/a#b;\n}");
+
+        Assert.Equal("/var/www/a#b", sitio.DocumentRoot);
+    }
+
+    [Fact]
+    public void Una_llave_dentro_de_un_comentario_no_funde_los_server()
+    {
+        const string configuracion = """
+            server { # abre {
+                listen 80; # cierra }
+                server_name a.example.com;
+            }
+            server {
+                listen 81;
+                server_name b.example.com; # {{
+            }
+            server {
+                listen 82;
+                server_name c.example.com;
+            }
+            """;
+
+        var sitios = NginxConfigParser.Parse(configuracion);
+
+        Assert.Equal(3, sitios.Count);
+        Assert.Equal("a.example.com", Assert.Single(sitios[0].ServerNames));
+        Assert.Equal("b.example.com", Assert.Single(sitios[1].ServerNames));
+        Assert.Equal("c.example.com", Assert.Single(sitios[2].ServerNames));
+    }
+
+    [Fact]
+    public void Una_directiva_que_empieza_igual_que_server_name_no_agrega_nombres()
+    {
+        var sitio = UnSitio(
+            "server {\n    server_name a.example.com;\n    server_name_in_redirect off;\n}");
+
+        Assert.Equal("a.example.com", Assert.Single(sitio.ServerNames));
+    }
+
+    [Fact]
+    public void Las_comillas_de_un_valor_se_quitan()
+    {
+        var sitio = UnSitio("server {\n    server_name a.example.com;\n    root \"/var/www/mi sitio\";\n}");
+
+        Assert.Equal("/var/www/mi sitio", sitio.DocumentRoot);
+    }
+
+    [Fact]
+    public void El_root_de_un_location_no_pisa_el_del_server()
+    {
+        const string configuracion = """
+            server {
+                listen 80;
+                server_name app.example.com;
+                root /var/www/app;
+                location /estaticos/ {
+                    root /var/www/estaticos;
+                }
+            }
+            """;
+
+        Assert.Equal("/var/www/app", UnSitio(configuracion).DocumentRoot);
+    }
+
+    [Fact]
+    public void Un_server_de_proxy_no_toma_el_root_de_un_location_ni_de_un_if()
+    {
+        const string configuracion = """
+            server {
+                listen 80;
+                server_name app.example.com;
+                location /.well-known/acme-challenge/ {
+                    root /var/www/letsencrypt;
+                }
+                if ($host = viejo.example.com) {
+                    root /var/www/viejo;
+                }
+                location / {
+                    proxy_pass http://192.0.2.10:3000;
+                }
+            }
+            """;
+
+        Assert.Null(UnSitio(configuracion).DocumentRoot);
+    }
+
+    [Fact]
+    public void Un_server_escrito_en_una_linea_se_lee_completo()
+    {
+        var sitio = UnSitio(
+            "server { listen 80 default_server; server_name a.example.com; return 444; }");
+
+        Assert.Equal("a.example.com", Assert.Single(sitio.ServerNames));
+        Assert.Equal(new[] { 80 }, sitio.ListenPorts);
+        Assert.True(sitio.PorOmision);
+    }
+
+    [Fact]
+    public void Un_server_en_una_linea_no_funde_al_que_le_sigue()
+    {
+        const string configuracion = """
+            server { listen 80; server_name a.example.com; }
+            server { listen 81; server_name b.example.com; }
+            """;
+
+        var sitios = NginxConfigParser.Parse(configuracion);
+
+        Assert.Equal(2, sitios.Count);
+        Assert.Equal(new[] { 81 }, sitios[1].ListenPorts);
+    }
+
+    [Fact]
+    public void Un_server_name_en_varias_lineas_reune_todos_los_nombres()
+    {
+        const string configuracion = """
+            server {
+                listen 80;
+                server_name example.com
+                            www.example.com
+                            api.example.com;
+            }
+            """;
+
+        Assert.Equal(
+            new[] { "example.com", "www.example.com", "api.example.com" },
+            UnSitio(configuracion).ServerNames);
+    }
+
+    [Fact]
+    public void Un_server_dentro_de_stream_no_figura_como_sitio_web()
+    {
+        const string configuracion = """
+            http {
+                server {
+                    listen 80;
+                    server_name a.example.com;
+                }
+            }
+            stream {
+                server {
+                    listen 5432;
+                    proxy_pass 192.0.2.20:5432;
+                }
+            }
+            """;
+
+        var sitio = UnSitio(configuracion);
+
+        Assert.Equal("a.example.com", Assert.Single(sitio.ServerNames));
+        Assert.DoesNotContain(5432, sitio.ListenPorts);
+    }
+
+    [Fact]
+    public void Un_server_dentro_de_mail_no_figura_como_sitio_web()
+    {
+        const string configuracion = """
+            mail {
+                server {
+                    listen 110;
+                    protocol pop3;
+                }
+            }
+            http {
+                server { listen 80; server_name a.example.com; }
+            }
+            """;
+
+        Assert.Equal("a.example.com", Assert.Single(UnSitio(configuracion).ServerNames));
+    }
+
+    [Fact]
+    public void Un_server_de_stream_incluido_desde_otro_archivo_no_figura_como_sitio_web()
+    {
+        const string configuracion = """
+            # configuration file /etc/nginx/nginx.conf:
+            http {
+                include /etc/nginx/sites-enabled/*;
+            }
+            stream {
+                include stream.d/*.conf;
+            }
+
+            # configuration file /etc/nginx/sites-enabled/app:
+            server {
+                listen 80;
+                server_name a.example.com;
+            }
+
+            # configuration file /etc/nginx/stream.d/db.conf:
+            server {
+                listen 5432;
+                proxy_pass 192.0.2.20:5432;
+            }
+            """;
+
+        var sitio = UnSitio(configuracion);
+
+        Assert.Equal("a.example.com", Assert.Single(sitio.ServerNames));
+    }
+
+    [Fact]
+    public void Los_server_de_un_upstream_no_son_sitios()
+    {
+        const string configuracion = """
+            http {
+                upstream app {
+                    server 192.0.2.10:8080 weight=3;
+                    server 192.0.2.11:8080 backup;
+                }
+                server { listen 80; server_name a.example.com; }
+            }
+            """;
+
+        Assert.Equal("a.example.com", Assert.Single(UnSitio(configuracion).ServerNames));
+    }
+
+    [Theory]
+    [InlineData("listen 80;", null, 80, false, false)]
+    [InlineData("listen 127.0.0.1;", "127.0.0.1", 80, false, false)]
+    [InlineData("listen 192.0.2.5:8080;", "192.0.2.5", 8080, false, false)]
+    [InlineData("listen *:443 ssl;", "*", 443, true, false)]
+    [InlineData("listen [::]:443 ssl http2;", "[::]", 443, true, false)]
+    [InlineData("listen [::1];", "[::1]", 80, false, false)]
+    [InlineData("listen 443 quic reuseport;", null, 443, true, false)]
+    [InlineData("listen 8443 ssl http2;", null, 8443, true, false)]
+    [InlineData("listen 80 default_server;", null, 80, false, true)]
+    [InlineData("listen unix:/run/app.sock;", "unix:/run/app.sock", 0, false, false)]
+    public void Cada_listen_conserva_direccion_puerto_tls_y_server_por_omision(
+        string directiva, string? direccion, int puerto, bool tls, bool porOmision)
+    {
+        var sitio = UnSitio($"server {{ {directiva} server_name a.example.com; }}");
+
+        var escucha = Assert.Single(sitio.Escuchas);
+
+        Assert.Equal(direccion, escucha.Direccion);
+        Assert.Equal(puerto, escucha.Puerto);
+        Assert.Equal(tls, escucha.Tls);
+        Assert.Equal(porOmision, escucha.PorOmision);
+    }
+
+    [Fact]
+    public void Los_modificadores_de_listen_no_entran_en_la_lista_de_puertos()
+    {
+        var sitio = UnSitio("server { listen 8443 ssl http2; server_name a.example.com; }");
+
+        Assert.Equal(new[] { 8443 }, sitio.ListenPorts);
+    }
+
+    [Fact]
+    public void Un_socket_unix_no_agrega_un_puerto()
+    {
+        var sitio = UnSitio("server { listen unix:/run/app.sock; server_name a.example.com; }");
+
+        Assert.Empty(sitio.ListenPorts);
+    }
+
+    [Fact]
+    public void Un_server_sin_listen_figura_con_el_puerto_80()
+    {
+        var sitio = UnSitio("server { server_name x.example.com; }");
+
+        Assert.Equal(new[] { 80 }, sitio.ListenPorts);
+        Assert.False(sitio.EsSeguro);
+    }
+
+    [Fact]
+    public void Un_server_sin_nombre_ni_puerto_no_se_descarta()
+    {
+        var sitio = UnSitio("server {\n    root /var/www/x;\n}");
+
+        Assert.Empty(sitio.ServerNames);
+        Assert.Equal(new[] { 80 }, sitio.ListenPorts);
+        Assert.Equal("/var/www/x", sitio.DocumentRoot);
+    }
+
+    [Fact]
+    public void El_server_por_omision_queda_marcado_y_los_demas_no()
+    {
+        const string configuracion = """
+            server { listen 80 default_server; server_name _; }
+            server { listen 80; server_name a.example.com; }
+            """;
+
+        var sitios = NginxConfigParser.Parse(configuracion);
+
+        Assert.True(sitios[0].PorOmision);
+        Assert.False(sitios[1].PorOmision);
+    }
+
+    [Fact]
+    public void Un_listen_ssl_en_un_puerto_distinto_de_443_es_seguro()
+    {
+        var sitio = UnSitio(
+            "server { listen 8443 ssl http2; server_name panel.example.com; root /var/www/panel; }");
+
+        Assert.True(sitio.EsSeguro);
+    }
+
+    [Fact]
+    public void Un_listen_443_sin_ssl_ni_certificado_no_es_seguro()
+    {
+        var sitio = UnSitio(
+            "server { listen 443; server_name a.example.com; root /var/www/a; }");
+
+        Assert.False(sitio.EsSeguro);
+    }
+
+    [Fact]
+    public void Un_listen_con_quic_es_seguro()
+    {
+        var sitio = UnSitio("server { listen 443 quic; server_name a.example.com; }");
+
+        Assert.True(sitio.EsSeguro);
+    }
+
+    [Fact]
+    public void Declarar_ssl_certificate_basta_para_que_sea_seguro()
+    {
+        var sitio = UnSitio(
+            "server { listen 443; server_name a.example.com; ssl_certificate /etc/ssl/app.pem; }");
+
+        Assert.True(sitio.EsSeguro);
+    }
+
+    [Fact]
+    public void La_clave_privada_sola_no_vuelve_seguro_al_sitio()
+    {
+        var sitio = UnSitio(
+            "server { listen 80; server_name a.example.com; ssl_certificate_key /etc/ssl/app.key; }");
+
+        Assert.False(sitio.EsSeguro);
+    }
+
+    [Fact]
+    public void Un_proxy_con_tls_es_seguro_aunque_no_tenga_raiz()
+    {
+        const string configuracion = """
+            server {
+                listen 443 ssl;
+                server_name app.example.com;
+                location / { proxy_pass http://192.0.2.10:3000; }
+            }
+            """;
+
+        var sitio = UnSitio(configuracion);
+
+        Assert.True(sitio.EsSeguro);
+        Assert.Null(sitio.DocumentRoot);
+    }
+
+    [Fact]
+    public void El_ejemplo_base_distingue_el_sitio_con_ssl_del_que_no_lo_tiene()
+    {
+        var sitios = NginxConfigParser.Parse(Config);
+
+        Assert.False(sitios[0].EsSeguro);
+        Assert.True(sitios[1].EsSeguro);
+    }
+
+    private const string ServerConSnippet = """
+        # configuration file /etc/nginx/nginx.conf:
+        http {
+            include /etc/nginx/sites-enabled/*;
+        }
+
+        # configuration file /etc/nginx/sites-enabled/app:
+        server {
+            include snippets/listen-ssl.conf;
+            server_name app.example.com;
+        }
+
+        # configuration file /etc/nginx/snippets/listen-ssl.conf:
+        listen 443 ssl;
+        """;
+
+    [Fact]
+    public void Un_include_del_server_aporta_el_listen_del_snippet()
+    {
+        var sitio = UnSitio(ServerConSnippet);
+
+        Assert.Equal("app.example.com", Assert.Single(sitio.ServerNames));
+        Assert.Equal(new[] { 443 }, sitio.ListenPorts);
+        Assert.True(sitio.EsSeguro);
+        Assert.Equal("/etc/nginx/sites-enabled/app", sitio.ConfigFile);
+    }
+
+    [Fact]
+    public void Un_snippet_que_viene_antes_del_server_tambien_se_expande()
+    {
+        const string configuracion = """
+            # configuration file /etc/nginx/nginx.conf:
+            http {
+                include snippets/*.conf;
+                include sites-enabled/*;
+            }
+
+            # configuration file /etc/nginx/snippets/listen-ssl.conf:
+            listen 443 ssl;
+
+            # configuration file /etc/nginx/sites-enabled/app:
+            server {
+                include snippets/listen-ssl.conf;
+                server_name app.example.com;
+            }
+            """;
+
+        Assert.Equal(new[] { 443 }, UnSitio(configuracion).ListenPorts);
+    }
+
+    [Fact]
+    public void Un_server_hecho_solo_de_include_y_location_figura_con_lo_del_snippet()
+    {
+        const string configuracion = """
+            # configuration file /etc/nginx/nginx.conf:
+            http {
+                include sites-enabled/*;
+            }
+
+            # configuration file /etc/nginx/sites-enabled/app:
+            server {
+                include snippets/app.conf;
+                location / { proxy_pass http://192.0.2.10:3000; }
+            }
+
+            # configuration file /etc/nginx/snippets/app.conf:
+            listen 8080;
+            server_name app.example.com;
+            """;
+
+        var sitio = UnSitio(configuracion);
+
+        Assert.Equal("app.example.com", Assert.Single(sitio.ServerNames));
+        Assert.Equal(new[] { 8080 }, sitio.ListenPorts);
+    }
+
+    [Fact]
+    public void Un_include_sin_coincidencia_deja_al_server_con_lo_que_si_se_leyo()
+    {
+        const string configuracion = """
+            # configuration file /etc/nginx/nginx.conf:
+            http {
+                include sites-enabled/*;
+            }
+
+            # configuration file /etc/nginx/sites-enabled/app:
+            server {
+                include snippets/falta.conf;
+                server_name app.example.com;
+            }
+            """;
+
+        var sitio = UnSitio(configuracion);
+
+        Assert.Equal("app.example.com", Assert.Single(sitio.ServerNames));
+        Assert.Empty(sitio.ListenPorts);
+    }
+
+    [Fact]
+    public void Dos_snippets_que_se_incluyen_entre_si_no_cuelgan_la_lectura()
+    {
+        const string configuracion = """
+            # configuration file /etc/nginx/nginx.conf:
+            http {
+                include sites-enabled/*;
+            }
+
+            # configuration file /etc/nginx/sites-enabled/app:
+            server {
+                include snippets/a.conf;
+            }
+
+            # configuration file /etc/nginx/snippets/a.conf:
+            include snippets/b.conf;
+            listen 443 ssl;
+
+            # configuration file /etc/nginx/snippets/b.conf:
+            include snippets/a.conf;
+            server_name app.example.com;
+            """;
+
+        var sitio = UnSitio(configuracion);
+
+        Assert.Equal("app.example.com", Assert.Single(sitio.ServerNames));
+        Assert.Equal(new[] { 443 }, sitio.ListenPorts);
+    }
+
+    [Fact]
+    public void Los_comodines_del_include_se_resuelven()
+    {
+        const string configuracion = """
+            # configuration file /etc/nginx/nginx.conf:
+            http {
+                include sites-enabled/*;
+            }
+
+            # configuration file /etc/nginx/sites-enabled/app:
+            server {
+                include snippets/*.conf;
+                include /etc/nginx/extra/s?.inc;
+            }
+
+            # configuration file /etc/nginx/snippets/listen.conf:
+            listen 8081;
+
+            # configuration file /etc/nginx/snippets/nombre.conf:
+            server_name app.example.com;
+
+            # configuration file /etc/nginx/extra/s1.inc:
+            root /var/www/app;
+            """;
+
+        var sitio = UnSitio(configuracion);
+
+        Assert.Equal(new[] { 8081 }, sitio.ListenPorts);
+        Assert.Equal("app.example.com", Assert.Single(sitio.ServerNames));
+        Assert.Equal("/var/www/app", sitio.DocumentRoot);
+    }
+
+    [Fact]
+    public void Un_include_dentro_de_un_location_no_se_expande()
+    {
+        const string configuracion = """
+            # configuration file /etc/nginx/nginx.conf:
+            http {
+                include sites-enabled/*;
+            }
+
+            # configuration file /etc/nginx/sites-enabled/app:
+            server {
+                listen 80;
+                server_name app.example.com;
+                root /var/www/app;
+                location /api/ {
+                    include snippets/api.conf;
+                }
+            }
+
+            # configuration file /etc/nginx/snippets/api.conf:
+            root /var/www/api;
+            """;
+
+        Assert.Equal("/var/www/app", UnSitio(configuracion).DocumentRoot);
+    }
+
+    [Fact]
+    public void Una_cadena_de_include_muy_larga_se_corta_y_el_server_figura()
+    {
+        var secciones = new System.Text.StringBuilder()
+            .Append("# configuration file /etc/nginx/nginx.conf:\nhttp { include sites-enabled/*; }\n")
+            .Append("# configuration file /etc/nginx/sites-enabled/app:\n")
+            .Append("server { server_name app.example.com; include snippets/s1.conf; }\n");
+
+        for (var i = 1; i <= 12; i++)
+        {
+            secciones.Append($"# configuration file /etc/nginx/snippets/s{i}.conf:\n");
+            secciones.Append(i < 12 ? $"include snippets/s{i + 1}.conf;\n" : "listen 9000;\n");
+        }
+
+        var sitio = UnSitio(secciones.ToString());
+
+        Assert.Equal("app.example.com", Assert.Single(sitio.ServerNames));
+        Assert.Empty(sitio.ListenPorts);
+    }
+
+    [Fact]
+    public void Una_cadena_corta_de_include_se_sigue_hasta_el_final()
+    {
+        const string configuracion = """
+            # configuration file /etc/nginx/nginx.conf:
+            http {
+                include sites-enabled/*;
+            }
+
+            # configuration file /etc/nginx/sites-enabled/app:
+            server {
+                server_name app.example.com;
+                include snippets/s1.conf;
+            }
+
+            # configuration file /etc/nginx/snippets/s1.conf:
+            include snippets/s2.conf;
+
+            # configuration file /etc/nginx/snippets/s2.conf:
+            include snippets/s3.conf;
+
+            # configuration file /etc/nginx/snippets/s3.conf:
+            listen 9000;
+            """;
+
+        Assert.Equal(new[] { 9000 }, UnSitio(configuracion).ListenPorts);
+    }
 }
 
 public class SupervisorStatusParserTests

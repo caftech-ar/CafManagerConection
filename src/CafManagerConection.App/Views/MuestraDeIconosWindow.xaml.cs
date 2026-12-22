@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using CafManagerConection.App.Services;
 using CafManagerConection.App.Themes;
@@ -50,6 +51,20 @@ public partial class MuestraDeIconosWindow : Window
             ? null
             : (Brush?)TryFindResource(
                 PaletaIconos.ClaveDeRecurso(PaletaIconos.Colores[_color.SelectedIndex - 1].Clave));
+
+    /// <summary>Cierra la ventana con Esc, salvo que un desplegable abierto ya la haya usado.</summary>
+    /// <param name="sender">La ventana.</param>
+    /// <param name="e">La tecla pulsada.</param>
+    private void AlTeclear(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        Close();
+    }
 
     /// <summary>Vuelve a dibujar cuando cambia el tamaño o el color.</summary>
     /// <param name="sender">El combo que cambió.</param>

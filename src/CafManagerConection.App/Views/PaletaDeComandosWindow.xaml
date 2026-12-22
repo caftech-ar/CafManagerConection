@@ -17,6 +17,10 @@
                     BorderBrush="{DynamicResource Borde}" BorderThickness="0,0,0,1"
                     Padding="12,10">
                 <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -25,13 +29,21 @@
                     <TextBox Grid.Column="0" x:Name="_filtro"
                              Style="{StaticResource CampoBusqueda}"
                              Tag="Filtrar por nombre o por comando…"
+                             ToolTip="Arriba y Abajo cambian el comando elegido. Enter lo envía y lo ejecuta; Shift+Enter lo escribe sin ejecutar. Si no hay ninguno elegido, el primer Enter elige el primero."
                              TextChanged="AlFiltrar" />
+
+                    <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="_aviso"
+                               Style="{StaticResource Tenue}"
+                               Margin="0,8,0,0"
+                               TextWrapping="Wrap"
+                               Visibility="Collapsed" />
 
                     <TextBlock Grid.Column="1" x:Name="_destino"
                                Style="{StaticResource Tenue}"
                                Margin="12,0,2,0"
                                VerticalAlignment="Center"
                                TextTrimming="CharacterEllipsis"
+                               temas:AyudaDeTextoRecortado.Activa="True"
                                MaxWidth="260" />
                 </Grid>
             </Border>
@@ -63,13 +75,14 @@
                                 Style="{StaticResource BotonSecundario}"
                                 Height="30" Padding="12,0"
                                 IsEnabled="False"
-                                ToolTip="Deja el comando en el prompt para revisarlo"
+                                ToolTip="Deja el comando en el prompt para revisarlo (Shift+Enter)"
                                 Click="AlEscribir" />
 
                         <Button x:Name="_enviar" Content="Enviar y ejecutar"
                                 Style="{StaticResource BotonPrimario}"
                                 Height="30" Padding="14,0" Margin="6,0,0,0"
                                 IsEnabled="False"
+                                ToolTip="Envía el comando elegido y lo ejecuta (Enter)"
                                 Click="AlEnviar" />
                     </StackPanel>
                 </Grid>
@@ -98,6 +111,16 @@
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
+
+                <TextBlock Grid.Column="0" x:Name="_listaVacia"
+                           Style="{StaticResource Tenue}"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center"
+                           TextAlignment="Center"
+                           TextWrapping="Wrap"
+                           Margin="8"
+                           IsHitTestVisible="False"
+                           Visibility="Collapsed" />
 
                 <GridSplitter Grid.Column="1" Width="5" />
 

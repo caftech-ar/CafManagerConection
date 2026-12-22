@@ -12,7 +12,8 @@
     <StackPanel Margin="20">
         <TextBlock Text="El archivo ya existe en el destino" Style="{StaticResource Titulo}" />
         <TextBlock x:Name="_nombre" Style="{StaticResource Tenue}"
-                   Margin="0,8,0,0" TextTrimming="CharacterEllipsis" />
+                   Margin="0,8,0,0" TextTrimming="CharacterEllipsis"
+                   temas:AyudaDeTextoRecortado.Activa="True" />
 
         <CheckBox x:Name="_paraTodos" Margin="0,18,0,0"
                   Content="Aplicar a todos los archivos de esta transferencia" />
@@ -22,7 +23,7 @@
                     IsCancel="True" MinWidth="90" />
             <Button Content="Omitir" Style="{StaticResource BotonSecundario}"
                     MinWidth="90" Margin="8,0,0,0" Click="AlOmitir" />
-            <Button Content="Conservar ambos" Style="{StaticResource BotonSecundario}"
+            <Button Content="Conservar ambos" Style="{StaticResource BotonPrimario}"
                     IsDefault="True" MinWidth="130" Margin="8,0,0,0" Click="AlConservarAmbos" />
             <Button Content="Sobrescribir"
                             temas:BotonConIcono.Clave="{x:Static temas:IconosDeLaInterfaz.Sobrescribir}" Style="{StaticResource BotonDestructivo}"

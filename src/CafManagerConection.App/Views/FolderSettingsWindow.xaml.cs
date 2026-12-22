@@ -32,6 +32,9 @@ public partial class FolderSettingsWindow : Window
     /// <summary>El árbol completo, para poder recalcular de qué carpeta viene cada valor heredado cada vez que cambia un campo, sin volver a pedirlo al servicio.</summary>
     private IReadOnlyList<Folder> _todasLasCarpetas = [];
 
+    /// <summary>Crea el editor de la configuración heredable de una carpeta, acotado a la altura del área de trabajo.</summary>
+    /// <param name="root">Raíz de composición con los servicios.</param>
+    /// <param name="carpetaId">Carpeta a editar.</param>
     public FolderSettingsWindow(CompositionRoot root, Guid carpetaId)
     {
         _root = root;
@@ -39,9 +42,12 @@ public partial class FolderSettingsWindow : Window
 
         InitializeComponent();
 
+        AlturaDeVentana.Acotar(this);
+
         Loaded += async (_, _) => await CargarAsync().ConfigureAwait(true);
     }
 
+    /// <summary>Carga la carpeta y sus valores en el formulario; después deja el foco en la descripción con su texto seleccionado.</summary>
     private async Task CargarAsync()
     {
         var carpetas = await _root.FolderService.GetAllAsync().ConfigureAwait(true);
@@ -101,6 +107,9 @@ public partial class FolderSettingsWindow : Window
         VolcarOpcionesDePantalla(s);
 
         ActualizarHeredados();
+
+        _descripcion.Focus();
+        _descripcion.SelectAll();
     }
 
     /// <summary>Los protocolos de las conexiones que cuelgan de esta carpeta o de sus descendientes.</summary>
@@ -512,6 +521,9 @@ public partial class FolderSettingsWindow : Window
         }
     }
 
+    /// <summary>Guarda la configuración y las contraseñas de la carpeta; si falla, conserva lo escrito y muestra el motivo.</summary>
+    /// <param name="sender">El botón Guardar.</param>
+    /// <param name="e">Datos del clic, que acá no se usan.</param>
     private async void AlGuardar(object sender, RoutedEventArgs e)
     {
         if (_carpeta is null)
@@ -614,36 +626,54 @@ public partial class FolderSettingsWindow : Window
             await GuardarCredencialAsync(borrador, clavesNuevas, Protocol.Web, _claveWeb.Password)
                 .ConfigureAwait(true);
 
-            await _root.FolderService.UpdateSettingsAsync(borrador).ConfigureAwait(true);
+            var guardado = await _root.FolderService.UpdateSettingsAsync(borrador)
+                .ConfigureAwait(true);
+
+            if (!guardado.Success)
+            {
+                await DescartarCredencialesNuevasAsync(clavesNuevas).ConfigureAwait(true);
+                MostrarError(guardado.ErrorMessage ?? ConnectionEditorWindow.MensajeDeGuardadoFallido);
+                return;
+            }
 
             AplicarGuardado(borrador);
             DialogResult = true;
         }
         catch (Exception ex)
         {
-            foreach (var referencia in clavesNuevas)
-            {
-                try
-                {
-                    await _root.Credentials.DeleteAsync(referencia).ConfigureAwait(true);
-                }
-                catch (Exception exBorrado)
-                {
-                    _root.Logger.TechnicalError(
-                        $"limpiar la contraseña huérfana de {referencia}", exBorrado);
-                }
-            }
+            await DescartarCredencialesNuevasAsync(clavesNuevas).ConfigureAwait(true);
 
             _root.Logger.TechnicalError("guardar la configuración de la carpeta", ex);
-            _error.Text = $"No se pudo guardar la configuración: {ex.Message}";
-            _error.Visibility = Visibility.Visible;
+            MostrarError(ConnectionEditorWindow.MensajeDeGuardadoFallido);
         }
-        finally
+    }
+
+    /// <summary>Borra del vault las contraseñas que este intento de guardado acababa de crear, para no dejar huérfanas las de un guardado fallido.</summary>
+    /// <param name="referencias">Las contraseñas que no existían antes de este intento.</param>
+    private async Task DescartarCredencialesNuevasAsync(IReadOnlyList<ReferenciaDeSecreto> referencias)
+    {
+        foreach (var referencia in referencias)
         {
-            _claveRdp.Clear();
-            _claveSsh.Clear();
-            _claveWeb.Clear();
+            try
+            {
+                await _root.Credentials.DeleteAsync(referencia).ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                _root.Logger.TechnicalError($"limpiar la contraseña huérfana de {referencia}", ex);
+            }
         }
+    }
+
+    /// <summary>Limpia las contraseñas escritas al cerrarse la ventana, ya sea tras guardar o al cancelar.</summary>
+    /// <param name="e">Datos del cierre.</param>
+    protected override void OnClosed(EventArgs e)
+    {
+        _claveRdp.Clear();
+        _claveSsh.Clear();
+        _claveWeb.Clear();
+
+        base.OnClosed(e);
     }
 
     /// <summary>Refleja en la carpeta cargada lo que ya quedó persistido, no antes.</summary>
@@ -766,13 +796,24 @@ public partial class FolderSettingsWindow : Window
         borrador.Settings.DefinirSecretoPara(protocolo, true);
     }
 
+    /// <summary>Muestra un mensaje de error bajo el formulario.</summary>
+    /// <param name="mensaje">El texto a mostrar.</param>
+    private void MostrarError(string mensaje)
+    {
+        _error.Text = mensaje;
+        _error.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Muestra un error de validación y lleva a la pestaña donde está el campo que lo causó, marcándola con un aviso.</summary>
+    /// <param name="mensaje">El texto a mostrar.</param>
+    /// <param name="pestana">La pestaña del campo.</param>
+    /// <param name="aviso">La marca que se enciende en esa pestaña.</param>
     private void MostrarErrorEnPestana(string mensaje, TabItem pestana, UIElement aviso)
     {
         LimpiarAvisosDeError();
         aviso.Visibility = Visibility.Visible;
         _pestanas.SelectedItem = pestana;
-        _error.Text = mensaje;
-        _error.Visibility = Visibility.Visible;
+        MostrarError(mensaje);
     }
 
     private void LimpiarAvisosDeError()

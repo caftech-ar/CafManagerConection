@@ -87,10 +87,18 @@
                             Height="30" Padding="10,0" FontWeight="Normal" Margin="4,0,0,0"
                             ToolTip="Vuelve a leer el nivel seleccionado"
                             Click="AlActualizar" />
+
+                    <Button x:Name="_botonReconectar" Content="Reconectar"
+                            temas:BotonConIcono.Clave="{x:Static temas:IconosDeLaInterfaz.Refrescar}" Style="{StaticResource BotonSecundario}"
+                            Height="30" Padding="10,0" FontWeight="Normal" Margin="4,0,0,0"
+                            Visibility="Collapsed"
+                            ToolTip="Abre una conexión SFTP nueva y vuelve a leer la carpeta"
+                            Click="AlReconectar" />
                 </StackPanel>
 
                 <TextBlock x:Name="_destino" Style="{StaticResource Tenue}"
-                           Margin="0,6,0,0" TextTrimming="CharacterEllipsis" />
+                           Margin="0,6,0,0" TextTrimming="CharacterEllipsis"
+                           temas:AyudaDeTextoRecortado.Activa="True" />
             </StackPanel>
         </Border>
 

@@ -56,6 +56,37 @@ public sealed class DesmontajeDeSesionTests
     }
 
     [Fact]
+    public void Desmontar_una_sesion_negociando_pide_el_cierre_ordenado_y_no_lanza()
+    {
+        if (!RdpSession.IsAvailable)
+        {
+            Assert.Fail("El control ActiveX de Escritorio remoto no está en este equipo.");
+        }
+
+        var fallo = EnSta(() =>
+        {
+            using var ventana = Ventana();
+            var sesion = new RdpSession(Pedido());
+
+            ventana.Controls.Add(sesion.CrearControl(null)!);
+            ventana.Show();
+            Application.DoEvents();
+
+            sesion.PrepararYConectar(null);
+
+            for (var i = 0; i < 80; i++)
+            {
+                Application.DoEvents();
+                Thread.Sleep(50);
+            }
+
+            return Capturar(sesion.Dispose);
+        });
+
+        Assert.Null(fallo);
+    }
+
+    [Fact]
     public void Desmontar_despues_de_destruir_la_ventana_no_lanza()
     {
         if (!RdpSession.IsAvailable)

@@ -45,13 +45,7 @@ public static class LanzadorExterno
 
         try
         {
-            proceso = Process.Start(new ProcessStartInfo
-            {
-                FileName = ejecutable,
-                Arguments = LineaDeComando.Para(herramienta, destino),
-
-                UseShellExecute = false,
-            });
+            proceso = Process.Start(ArmarInicio(herramienta, ejecutable, destino));
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException)
         {
@@ -67,6 +61,29 @@ public static class LanzadorExterno
         }
 
         return null;
+    }
+
+    /// <summary>Arma el inicio del proceso con los argumentos como lista, de modo que ningún valor pueda convertirse en otra opción.</summary>
+    /// <param name="herramienta">La herramienta.</param>
+    /// <param name="ejecutable">La ruta del ejecutable.</param>
+    /// <param name="destino">El servidor, el puerto, el usuario y la clave, nunca la contraseña.</param>
+    /// <returns>El inicio de proceso sin shell, con un elemento de <see cref="ProcessStartInfo.ArgumentList"/> por argumento.</returns>
+    /// <exception cref="ArgumentNullException">Si falta el destino.</exception>
+    public static ProcessStartInfo ArmarInicio(
+        HerramientaExterna herramienta, string ejecutable, DestinoRemoto destino)
+    {
+        var inicio = new ProcessStartInfo
+        {
+            FileName = ejecutable,
+            UseShellExecute = false,
+        };
+
+        foreach (var argumento in LineaDeComando.Argumentos(herramienta, destino))
+        {
+            inicio.ArgumentList.Add(argumento);
+        }
+
+        return inicio;
     }
 
     /// <summary>Espera a que el proceso muestre su primera ventana o termine, hasta <see cref="EsperaDeLaVentana"/>.</summary>

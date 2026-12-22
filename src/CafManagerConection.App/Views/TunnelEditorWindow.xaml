@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Height="560" Width="620"
+        MinHeight="420" MinWidth="560"
         WindowStartupLocation="CenterOwner"
         ShowInTaskbar="False"
         Title="Túneles de la conexión"
@@ -45,17 +46,20 @@
                     <TextBox x:Name="_puertoRemoto" Grid.Row="1" Grid.Column="6" Margin="6,0,0,0" />
                 </Grid>
 
-                <Grid Margin="0,12,0,0">
-                    <CheckBox x:Name="_autoIniciar" Content="Levantar al conectar la sesión"
-                              VerticalAlignment="Center" />
+                <CheckBox x:Name="_autoIniciar" Content="Levantar al conectar la sesión"
+                          Margin="0,12,0,0" HorizontalAlignment="Left" />
 
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Content="Quitar" Style="{StaticResource BotonSecundario}"
-                                MinWidth="90" Click="AlQuitar" />
-                        <Button Content="Agregar o actualizar" Style="{StaticResource BotonPrimario}"
-                                MinWidth="160" Margin="8,0,0,0" Click="AlGuardar" />
-                    </StackPanel>
-                </Grid>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                    <Button Content="Quitar" Style="{StaticResource BotonSecundario}"
+                            MinWidth="90" Click="AlQuitar" />
+                    <Button Content="Agregar o actualizar" Style="{StaticResource BotonPrimario}"
+                            IsDefault="True" MinWidth="160" Margin="8,0,0,0" Click="AlGuardar" />
+                    <Button Content="Cerrar" Style="{StaticResource BotonSecundario}"
+                            IsCancel="True" MinWidth="90" Margin="8,0,0,0" Click="AlCerrar" />
+                </StackPanel>
+
+                <TextBlock x:Name="_aviso" Style="{StaticResource Tenue}"
+                           TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed" />
 
                 <TextBlock x:Name="_error" Foreground="{DynamicResource Destructivo}"
                            TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed" />

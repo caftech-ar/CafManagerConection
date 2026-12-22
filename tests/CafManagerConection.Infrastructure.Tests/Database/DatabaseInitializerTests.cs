@@ -285,6 +285,54 @@ public class DatabaseInitializerTests
     }
 
     [Fact]
+    public async Task Una_base_ilegible_se_aparta_con_su_wal_y_su_shm()
+    {
+        using var db = new TempDatabase();
+        await File.WriteAllTextAsync(db.Paths.DatabasePath, "esto no es una base de datos");
+        await File.WriteAllTextAsync(db.Paths.DatabasePath + "-wal", "registro de escritura");
+        await File.WriteAllTextAsync(db.Paths.DatabasePath + "-shm", "memoria compartida");
+
+        var inicializador = new DatabaseInitializer(
+            new FabricaQueRechazaLaPrimeraApertura(db.Factory), db.Paths);
+
+        var result = await inicializador.InitializeAsync();
+
+        var apartada = result.RecoveredFromCorruptionPath!;
+        Assert.Equal("esto no es una base de datos", await File.ReadAllTextAsync(apartada));
+        Assert.Equal("registro de escritura", await File.ReadAllTextAsync(apartada + "-wal"));
+        Assert.Equal("memoria compartida", await File.ReadAllTextAsync(apartada + "-shm"));
+        Assert.Equal(DatabaseInitializer.LatestVersion, result.ToVersion);
+        Assert.NotEqual("registro de escritura", LeerSiExiste(db.Paths.DatabasePath + "-wal"));
+        Assert.NotEqual("memoria compartida", LeerSiExiste(db.Paths.DatabasePath + "-shm"));
+    }
+
+    [Fact]
+    public async Task Si_no_se_puede_mover_el_wal_se_registra_y_el_arranque_continua()
+    {
+        using var db = new TempDatabase();
+        await File.WriteAllTextAsync(db.Paths.DatabasePath, "esto no es una base de datos");
+        await File.WriteAllTextAsync(db.Paths.DatabasePath + "-wal", "registro de escritura");
+        await File.WriteAllTextAsync(db.Paths.DatabasePath + "-shm", "memoria compartida");
+
+        var momento = new DateTimeOffset(2026, 9, 18, 12, 0, 0, TimeSpan.Zero);
+        var apartada = db.Paths.CorruptedDatabasePath(momento);
+        await File.WriteAllTextAsync(apartada + "-wal", "ya ocupado");
+
+        var registro = new RegistroDeErrores();
+        var inicializador = new DatabaseInitializer(
+            new FabricaQueRechazaLaPrimeraApertura(db.Factory), db.Paths, registro, new RelojFijo(momento));
+
+        var result = await inicializador.InitializeAsync();
+
+        Assert.Equal(apartada, result.RecoveredFromCorruptionPath);
+        Assert.Equal("esto no es una base de datos", await File.ReadAllTextAsync(apartada));
+        Assert.Equal("ya ocupado", await File.ReadAllTextAsync(apartada + "-wal"));
+        Assert.Equal("memoria compartida", await File.ReadAllTextAsync(apartada + "-shm"));
+        Assert.Equal(DatabaseInitializer.LatestVersion, result.ToVersion);
+        Assert.Contains(registro.Operaciones, o => o.Contains("cmc.db-wal", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Un_error_que_no_es_corrupcion_deja_la_base_donde_estaba()
     {
         using var db = new TempDatabase();
@@ -393,6 +441,107 @@ public class DatabaseInitializerTests
     private sealed class RelojFijo(DateTimeOffset momento) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => momento;
+    }
+
+    /// <summary>Lee el texto de un archivo si existe.</summary>
+    /// <param name="ruta">Ruta del archivo.</param>
+    /// <returns>El contenido, o <c>null</c> si el archivo no existe.</returns>
+    private static string? LeerSiExiste(string ruta) =>
+        File.Exists(ruta) ? File.ReadAllText(ruta) : null;
+
+    /// <summary>Fábrica que simula un archivo ilegible en la primera apertura y delega en la real desde la segunda.</summary>
+    /// <param name="real">Fábrica sobre la base temporal de la prueba.</param>
+    private sealed class FabricaQueRechazaLaPrimeraApertura(ISqliteConnectionFactory real)
+        : ISqliteConnectionFactory
+    {
+        private bool _rechazada;
+
+        /// <inheritdoc />
+        public string DatabasePath => real.DatabasePath;
+
+        /// <inheritdoc />
+        /// <exception cref="SqliteException">En la primera llamada, con el código de «no es una base de datos».</exception>
+        public SqliteConnection Create()
+        {
+            if (_rechazada)
+            {
+                return real.Create();
+            }
+
+            _rechazada = true;
+            throw new SqliteException("file is not a database", 26);
+        }
+    }
+
+    /// <summary>Registro técnico que guarda el nombre de cada operación que falló y no hace nada con el resto.</summary>
+    private sealed class RegistroDeErrores : IAppLogger
+    {
+        /// <summary>Operaciones registradas como error técnico, en orden.</summary>
+        public List<string> Operaciones { get; } = [];
+
+        /// <inheritdoc />
+        public void TechnicalError(string operation, Exception exception) => Operaciones.Add(operation);
+
+        /// <inheritdoc />
+        public void ApplicationStarted(string version)
+        {
+        }
+
+        /// <inheritdoc />
+        public void ApplicationStopping(int activeSessions)
+        {
+        }
+
+        /// <inheritdoc />
+        public void ConnectionOpening(Guid connectionId, string protocol, string host, int port)
+        {
+        }
+
+        /// <inheritdoc />
+        public void ConnectionSucceeded(Guid connectionId, TimeSpan elapsed)
+        {
+        }
+
+        /// <inheritdoc />
+        public void ConnectionFailed(
+            Guid connectionId, CafManagerConection.Domain.Sessions.SessionFailureReason reason, string? technicalDetail)
+        {
+        }
+
+        /// <inheritdoc />
+        public void ConnectionClosed(Guid connectionId, TimeSpan duration)
+        {
+        }
+
+        /// <inheritdoc />
+        public void TunnelStarted(Guid tunnelId, int localPort)
+        {
+        }
+
+        /// <inheritdoc />
+        public void TunnelStopped(Guid tunnelId, int localPort)
+        {
+        }
+
+        /// <inheritdoc />
+        public void DatabaseMigrated(int fromVersion, int toVersion)
+        {
+        }
+
+        /// <inheritdoc />
+        public void DatabaseCorruptionRecovered(string preservedPath)
+        {
+        }
+
+        /// <inheritdoc />
+        public void PlatformActionPerformed(Guid connectionId, string action)
+        {
+        }
+
+        /// <inheritdoc />
+        public void WorkCompleted(Guid connectionId, RemoteWork work, TimeSpan elapsed)
+        {
+        }
     }
 
     [Fact]

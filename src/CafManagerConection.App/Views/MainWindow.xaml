@@ -19,7 +19,8 @@
                 </Grid.RowDefinitions>
                 <Border Grid.Row="0" Background="{DynamicResource Apagado}"
                         CornerRadius="{StaticResource RadioGrande}" Margin="4" Padding="4">
-                    <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                    <ScrollViewer x:Name="_carril"
+                                  HorizontalScrollBarVisibility="Auto"
                                   VerticalScrollBarVisibility="Disabled">
                         <StackPanel IsItemsHost="True" Orientation="Horizontal" />
                     </ScrollViewer>
@@ -59,7 +60,8 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Hidden"
+                        <ScrollViewer x:Name="_carril" Grid.Column="0"
+                                      HorizontalScrollBarVisibility="Hidden"
                                       VerticalScrollBarVisibility="Disabled">
                             <StackPanel IsItemsHost="True" Orientation="Horizontal" />
                         </ScrollViewer>
@@ -133,7 +135,9 @@
                                Text="{Binding EtiquetaSigla}"
                                FontSize="10"
                                FontWeight="SemiBold"
-                               Foreground="White" />
+                               Foreground="{Binding Background,
+                                                    RelativeSource={RelativeSource AncestorType=Border},
+                                                    Converter={StaticResource TextoSobreFondo}}" />
                 </Border>
 
                 <TextBlock Grid.Column="5" Text="{Binding Descripcion}"
@@ -232,7 +236,7 @@
                     <Button Style="{StaticResource BotonPrimario}"
                             Content="+" FontSize="16" Padding="0"
                             Width="30"
-                            ToolTip="Nueva conexión (Ctrl+N)"
+                            ToolTip="Nueva conexión (Ctrl+N con el foco fuera de la sesión)"
                             Click="AlPedirNuevaConexion" />
 
                     <Button x:Name="_botonTema"
@@ -255,10 +259,54 @@
                     </Button>
                 </StackPanel>
 
-                <TextBox x:Name="_busqueda" Grid.Column="0"
-                         Style="{StaticResource CampoBusqueda}"
-                         Tag="Buscar servidor…"
-                         TextChanged="AlEscribirBusqueda" />
+                <Grid Grid.Column="0">
+                    <TextBox x:Name="_busqueda"
+                             Style="{StaticResource CampoBusqueda}"
+                             Padding="9,0,28,0"
+                             AutomationProperties.Name="Buscar servidor"
+                             PreviewKeyDown="AlPresionarTeclaEnBusqueda"
+                             TextChanged="AlEscribirBusqueda" />
+
+                    <TextBlock x:Name="_pistaDelBuscador"
+                               Text="Buscar servidor…"
+                               Margin="10,0,28,0"
+                               VerticalAlignment="Center"
+                               IsHitTestVisible="False"
+                               TextTrimming="CharacterEllipsis">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Tenue}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Text, ElementName=_busqueda}" Value="">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+
+                    <Button x:Name="_botonBorrarBusqueda"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center"
+                            Width="22" Height="22" Padding="0"
+                            Margin="0,0,4,0"
+                            Focusable="False"
+                            ToolTip="Borrar el texto de la búsqueda"
+                            Click="AlBorrarBusqueda">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource BotonTenue}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Text, ElementName=_busqueda}" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                        <temas:IconoVectorial Clave="{x:Static temas:IconosDeLaInterfaz.CerrarBusqueda}"
+                                              Tamano="10"
+                                              Pincel="{DynamicResource TextoTenue}" />
+                    </Button>
+                </Grid>
 
             </Grid>
 
@@ -271,11 +319,13 @@
                               Click="AlAlternarFiltro">
                     <StackPanel Orientation="Horizontal">
                         <temas:IconoVectorial Clave="{x:Static temas:IconosDeLaInterfaz.Favorito}"
+                                              Style="{StaticResource IconoDeChip}"
+                                              Tag="{DynamicResource IconoAmbar}"
                                               Tamano="10"
-                                              Pincel="{DynamicResource IconoAmbar}"
                                               Margin="0,0,5,0"
                                               VerticalAlignment="Center" />
-                        <TextBlock Text="Favoritas" VerticalAlignment="Center" />
+                        <TextBlock Text="Favoritas" Style="{StaticResource TextoDeBoton}"
+                                   VerticalAlignment="Center" />
                     </StackPanel>
                 </ToggleButton>
 
@@ -287,11 +337,13 @@
                               Click="AlAlternarFiltro">
                     <StackPanel Orientation="Horizontal">
                         <temas:IconoVectorial Clave="{x:Static temas:IconosDeLaInterfaz.Ssh}"
+                                              Style="{StaticResource IconoDeChip}"
+                                              Tag="{DynamicResource ProtocoloSsh}"
                                               Tamano="10"
-                                              Pincel="{DynamicResource ProtocoloSsh}"
                                               Margin="0,0,5,0"
                                               VerticalAlignment="Center" />
-                        <TextBlock Text="SSH" VerticalAlignment="Center" />
+                        <TextBlock Text="SSH" Style="{StaticResource TextoDeBoton}"
+                                   VerticalAlignment="Center" />
                     </StackPanel>
                 </ToggleButton>
 
@@ -302,11 +354,13 @@
                               Click="AlAlternarFiltro">
                     <StackPanel Orientation="Horizontal">
                         <temas:IconoVectorial Clave="{x:Static temas:IconosDeLaInterfaz.Rdp}"
+                                              Style="{StaticResource IconoDeChip}"
+                                              Tag="{DynamicResource ProtocoloRdp}"
                                               Tamano="10"
-                                              Pincel="{DynamicResource ProtocoloRdp}"
                                               Margin="0,0,5,0"
                                               VerticalAlignment="Center" />
-                        <TextBlock Text="RDP" VerticalAlignment="Center" />
+                        <TextBlock Text="RDP" Style="{StaticResource TextoDeBoton}"
+                                   VerticalAlignment="Center" />
                     </StackPanel>
                 </ToggleButton>
             </StackPanel>
@@ -342,19 +396,47 @@
                        Style="{StaticResource Tenue}"
                        Margin="4,8,0,0" Text="Cargando…" />
 
-            <!-- 14 = 4 + los 10 px de la barra de Estilos.xaml, que WPF-UI dibuja encima de las filas -->
-            <TreeView x:Name="_arbol"
-                      Padding="4,4,14,4"
-                      ItemsSource="{Binding}"
-                      MouseDoubleClick="AlDobleClicEnArbol"
-                      SelectedItemChanged="AlCambiarSeleccion"
-                      PreviewMouseRightButtonDown="AlClicDerecho"
-                      KeyDown="AlPresionarTeclaEnArbol"
-                      AllowDrop="True"
-                      MouseMove="AlMoverSobreArbol"
-                      DragOver="AlArrastrarSobreArbol"
-                      Drop="AlSoltarEnArbol"
-                      PreviewMouseLeftButtonDown="AlPresionarBotonIzquierdo" />
+            <Grid>
+                <!-- 14 = 4 + los 10 px de la barra de Estilos.xaml, que WPF-UI dibuja encima de las filas -->
+                <TreeView x:Name="_arbol"
+                          Padding="4,4,14,4"
+                          ItemsSource="{Binding}"
+                          MouseDoubleClick="AlDobleClicEnArbol"
+                          SelectedItemChanged="AlCambiarSeleccion"
+                          PreviewMouseRightButtonDown="AlClicDerecho"
+                          KeyDown="AlPresionarTeclaEnArbol"
+                          AllowDrop="True"
+                          MouseMove="AlMoverSobreArbol"
+                          DragOver="AlArrastrarSobreArbol"
+                          Drop="AlSoltarEnArbol"
+                          PreviewMouseLeftButtonDown="AlPresionarBotonIzquierdo" />
+
+                <StackPanel x:Name="_arbolVacio"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Margin="12,0">
+                    <TextBlock x:Name="_textoDelArbolVacio"
+                               Style="{StaticResource Tenue}"
+                               Text="Cargando…"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               IsHitTestVisible="False" />
+
+                    <Button x:Name="_botonNuevaDesdeElVacio"
+                            Style="{StaticResource BotonPrimario}"
+                            Content="Nueva conexión"
+                            Margin="0,10,0,0"
+                            Visibility="Collapsed"
+                            Click="AlPedirNuevaConexion" />
+
+                    <Button x:Name="_botonQuitarFiltros"
+                            Style="{StaticResource BotonSecundario}"
+                            Content="Quitar filtros"
+                            Margin="0,10,0,0"
+                            Visibility="Collapsed"
+                            Click="AlQuitarFiltros" />
+                </StackPanel>
+            </Grid>
         </DockPanel>
 
         <GridSplitter x:Name="_divisorLateral" Grid.Row="1" Grid.Column="1" />
@@ -370,7 +452,7 @@
             <Border Grid.Row="0" Style="{StaticResource Tarjeta}" Padding="0">
                 <Grid>
                     <TextBlock x:Name="_vacio"
-                               Text="Elegí un servidor del árbol para abrir una sesión"
+                               Text="Cargando…"
                                Style="{StaticResource Tenue}"
                                HorizontalAlignment="Center"
                                VerticalAlignment="Center" />
@@ -389,8 +471,13 @@
             <ContentControl x:Name="_consola" Grid.Row="2" />
 
             <Grid Grid.Row="3">
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
-                    <Ellipse x:Name="_puntoEstado"
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <DockPanel Grid.Column="0" LastChildFill="True">
+                    <Ellipse x:Name="_puntoEstado" DockPanel.Dock="Left"
                              Width="8" Height="8"
                              Margin="4,9,6,0"
                              VerticalAlignment="Center"
@@ -400,10 +487,11 @@
                     <TextBlock x:Name="_estado"
                                Style="{StaticResource Tenue}"
                                Margin="0,8,0,0" Text="Listo"
-                               TextTrimming="CharacterEllipsis" />
-                </StackPanel>
+                               TextTrimming="CharacterEllipsis"
+                               temas:AyudaDeTextoRecortado.Activa="True" />
+                </DockPanel>
 
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
                     <TextBlock x:Name="_tiempoDeSesion"
                                Style="{StaticResource Tenue}"
                                Margin="0,8,14,0"

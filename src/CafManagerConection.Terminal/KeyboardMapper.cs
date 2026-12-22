@@ -139,6 +139,10 @@ public static class KeyboardMapper
     /// <summary>Texto tecleado normalmente. Alt actúa como Meta: antepone ESC.</summary>
     public static byte[] MapText(char c, bool alt) => MapText(c.ToString(), alt);
 
+    /// <summary>Texto tecleado normalmente, en una cadena. Alt actúa como Meta: antepone ESC.</summary>
+    /// <param name="texto">El texto tecleado.</param>
+    /// <param name="alt">Si Alt estaba apretada.</param>
+    /// <returns>Los bytes UTF-8 del texto, con ESC delante si <paramref name="alt"/> es true.</returns>
     public static byte[] MapText(string texto, bool alt)
     {
         var bytes = Encoding.UTF8.GetBytes(texto);

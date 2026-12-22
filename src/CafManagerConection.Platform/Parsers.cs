@@ -6,6 +6,7 @@ namespace CafManagerConection.Platform;
 /// <summary>Interpreta <c>docker ps</c> pedido en JSON: la salida en tabla trunca los nombres largos.</summary>
 public static class DockerPsParser
 {
+    /// <summary>El formato de <c>docker ps</c> que se pide para obtener una línea JSON por contenedor.</summary>
     public const string Format = "{{json .}}";
 
     /// <summary>Los contenedores de la salida de <c>docker ps</c> con formato JSON.</summary>
@@ -54,7 +55,9 @@ public static class DockerPsParser
                     etiquetas.Directorio,
                     etiquetas.Archivos,
                     etiquetas.ArchivosDeEntorno,
-                    ParsePuertos(Texto(raiz, "Ports"))));
+                    ParsePuertos(Texto(raiz, "Ports")),
+                    etiquetas.OneOff,
+                    ParseReglasDeTraefik(Texto(raiz, "Labels"))));
             }
             catch (JsonException)
             {
@@ -76,12 +79,9 @@ public static class DockerPsParser
         return (e.Proyecto, e.Servicio);
     }
 
-    /// <summary>Todas las etiquetas de compose que sirven para volver a ejecutarlo: proyecto, servicio, directorio, archivos y archivos de entorno.</summary>
+    /// <summary>Todas las etiquetas de compose que sirven para volver a ejecutarlo: proyecto, servicio, directorio, archivos, archivos de entorno y si lo creó <c>docker compose run</c>.</summary>
     /// <param name="etiquetas">La columna Labels de <c>docker ps</c>.</param>
     /// <returns>Las etiquetas encontradas; las que faltan o vienen vacías quedan en null.</returns>
-    // docker ps junta las etiquetas con comas sin escaparlas, y config_files lleva comas propias
-    // cuando el proyecto se levantó con varios -f: un tramo sin «=» es la continuación del valor
-    // anterior y no una etiqueta rota.
     internal static EtiquetasDeCompose ParseEtiquetasDeCompose(string etiquetas)
     {
         if (etiquetas.Length == 0)
@@ -89,26 +89,7 @@ public static class DockerPsParser
             return EtiquetasDeCompose.Ninguna;
         }
 
-        var valores = new Dictionary<string, string>(StringComparer.Ordinal);
-        string? ultima = null;
-
-        foreach (var par in etiquetas.Split(','))
-        {
-            var i = par.IndexOf('=', StringComparison.Ordinal);
-
-            if (i <= 0)
-            {
-                if (ultima is not null && par.Trim().Length > 0)
-                {
-                    valores[ultima] = valores[ultima] + "," + par.Trim();
-                }
-
-                continue;
-            }
-
-            ultima = par[..i].Trim();
-            valores[ultima] = par[(i + 1)..].Trim();
-        }
+        var valores = SepararEtiquetas(etiquetas);
 
         string? Valor(string clave) =>
             valores.TryGetValue(clave, out var v) && v.Length > 0 ? v : null;
@@ -118,8 +99,97 @@ public static class DockerPsParser
             Valor("com.docker.compose.service"),
             Valor("com.docker.compose.project.working_dir"),
             Valor("com.docker.compose.project.config_files"),
-            Valor("com.docker.compose.project.environment_file"));
+            Valor("com.docker.compose.project.environment_file"),
+            string.Equals(Valor("com.docker.compose.oneoff"), "true", StringComparison.OrdinalIgnoreCase));
     }
+
+    /// <summary>Parte la columna Labels de <c>docker ps</c> en clave y valor; un tramo que no empieza con una clave continúa el valor anterior, porque las comas del valor llegan sin escapar.</summary>
+    /// <param name="etiquetas">La columna Labels, con las etiquetas juntas por comas.</param>
+    /// <returns>Cada etiqueta con su valor sin espacios en los extremos.</returns>
+    private static Dictionary<string, string> SepararEtiquetas(string etiquetas)
+    {
+        var valores = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? ultima = null;
+
+        foreach (var par in etiquetas.Split(','))
+        {
+            var i = par.IndexOf('=', StringComparison.Ordinal);
+
+            if (i <= 0 || !EsClaveDeEtiqueta(par[..i].Trim()))
+            {
+                if (ultima is not null && par.Trim().Length > 0)
+                {
+                    valores[ultima] = valores[ultima] + "," + par;
+                }
+
+                continue;
+            }
+
+            ultima = par[..i].Trim();
+            valores[ultima] = par[(i + 1)..];
+        }
+
+        return valores.ToDictionary(p => p.Key, p => p.Value.Trim(), StringComparer.Ordinal);
+    }
+
+    /// <summary>Si el texto antes del primer «=» de un tramo puede ser el nombre de una etiqueta: sin espacios, comillas ni paréntesis.</summary>
+    /// <param name="clave">El texto antes del «=».</param>
+    /// <returns>True si es una clave posible.</returns>
+    private static bool EsClaveDeEtiqueta(string clave) =>
+        clave.Length > 0
+        && clave.All(c => !char.IsWhiteSpace(c) && c is not ('`' or '\'' or '"' or '(' or ')'));
+
+    /// <summary>Las reglas de enrutamiento de Traefik de un contenedor, leídas de la columna Labels de <c>docker ps</c>.</summary>
+    /// <param name="etiquetas">La columna Labels.</param>
+    /// <returns>Cada regla una vez, como <c>Host(`app.example.com`) &amp;&amp; PathPrefix(`/api`)</c>; vacío si no declara ninguna.</returns>
+    internal static IReadOnlyList<string> ParseReglasDeTraefik(string etiquetas) =>
+        etiquetas.Length == 0 ? [] : ReglasDe(SepararEtiquetas(etiquetas));
+
+    /// <summary>Las reglas de enrutamiento de Traefik de las etiquetas de un contenedor pedidas como JSON, sin depender de separar por comas ni por signos igual.</summary>
+    /// <param name="json">El resultado de <c>{{json .Config.Labels}}</c>: un objeto de texto a texto, o <c>null</c> si no hay etiquetas.</param>
+    /// <returns>Cada regla una vez, completa; vacío si no hay ninguna o el JSON no se entiende.</returns>
+    public static IReadOnlyList<string> ParseReglasDeTraefikDeJson(string json)
+    {
+        var texto = json.Trim();
+
+        if (!texto.StartsWith('{'))
+        {
+            return [];
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(texto);
+
+            return ReglasDe(doc.RootElement
+                .EnumerateObject()
+                .Where(p => p.Value.ValueKind == JsonValueKind.String)
+                .Select(p => KeyValuePair.Create(p.Name, p.Value.GetString() ?? string.Empty)));
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>Las reglas de Traefik entre unas etiquetas.</summary>
+    /// <param name="etiquetas">Las etiquetas de un contenedor.</param>
+    /// <returns>El valor de cada etiqueta <c>traefik.http.routers.*.rule</c>, ordenado por router y sin repetir.</returns>
+    private static IReadOnlyList<string> ReglasDe(IEnumerable<KeyValuePair<string, string>> etiquetas) =>
+        etiquetas
+            .Where(e => EsReglaDeTraefik(e.Key) && e.Value.Trim().Length > 0)
+            .OrderBy(e => e.Key, StringComparer.Ordinal)
+            .Select(e => e.Value.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>Si la etiqueta es la regla de un router HTTP de Traefik.</summary>
+    /// <param name="clave">El nombre de la etiqueta.</param>
+    /// <returns>True para <c>traefik.http.routers.NOMBRE.rule</c>.</returns>
+    internal static bool EsReglaDeTraefik(string clave) =>
+        clave.StartsWith("traefik.http.routers.", StringComparison.Ordinal)
+        && clave.EndsWith(".rule", StringComparison.Ordinal)
+        && clave.Length > "traefik.http.routers.".Length + ".rule".Length;
 
     // Docker lista IPv4 e IPv6 por separado (0.0.0.0:80->80/tcp y :::80->80/tcp); sin la flecha el puerto no sale de la red de Docker.
     internal static IReadOnlyList<string> ParsePorts(string ports)
@@ -197,6 +267,9 @@ public static class DockerPsParser
 /// <summary>Interpreta <c>docker compose ls --format json</c> y <c>docker compose config --services</c>.</summary>
 public static class ComposeParser
 {
+    /// <summary>Los proyectos de la salida de <c>docker compose ls --format json</c>.</summary>
+    /// <param name="salida">La salida, como un arreglo JSON o un objeto por línea.</param>
+    /// <returns>Nombre, archivos juntos con comas y estado de cada proyecto; vacío si no se entiende nada.</returns>
     public static IReadOnlyList<(string Name, string FilePath, string Status)> ParseProjects(
         string salida)
     {
@@ -265,14 +338,18 @@ public static class ComposeParser
     /// <param name="proyecto">El nombre del proyecto compose.</param>
     /// <param name="servicios">Los servicios que declara el proyecto.</param>
     /// <param name="contenedores">Todos los contenedores leídos.</param>
-    /// <returns>Un servicio por cada declarado, con su contenedor si lo tiene; entre varios, el que corre.</returns>
+    /// <returns>Un servicio por cada declarado, con su contenedor si lo tiene; entre varios, el que corre. Los creados con <c>docker compose run</c> no cuentan.</returns>
     public static IReadOnlyList<ComposeService> Correlate(
         string proyecto,
         IReadOnlyList<string> servicios,
         IReadOnlyList<ContainerInfo> contenedores)
     {
         var resultado = new List<ComposeService>();
-        var porCorrer = contenedores.OrderByDescending(c => c.IsRunning).ToList();
+
+        var porCorrer = contenedores
+            .Where(c => !c.ComposeOneOff)
+            .OrderByDescending(c => c.IsRunning)
+            .ToList();
 
         foreach (var servicio in servicios)
         {
@@ -304,6 +381,9 @@ public static class ComposeParser
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
 
+    /// <summary>Los servicios de la salida de <c>docker compose config --services</c>.</summary>
+    /// <param name="salida">Un servicio por línea; las advertencias se descartan.</param>
+    /// <returns>Los nombres de los servicios.</returns>
     public static IReadOnlyList<string> ParseServices(string salida) =>
         salida.ReplaceLineEndings("\n")
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -311,105 +391,258 @@ public static class ComposeParser
             .ToList();
 }
 
-/// <summary>Interpreta <c>nginx -T</c>: la configuración efectiva, con los <c>include</c> ya resueltos.</summary>
+/// <summary>Interpreta <c>nginx -T</c>: un sitio por server de http, con los <c>include</c> propios del server expandidos desde las secciones del volcado.</summary>
 public static class NginxConfigParser
 {
-    public static IReadOnlyList<NginxSite> Parse(string salida)
+    private const int PuertoPorOmision = 80;
+
+    /// <summary>Los server web de un volcado de <c>nginx -T</c>.</summary>
+    /// <param name="salida">El volcado, con una cabecera <c># configuration file</c> por archivo.</param>
+    /// <returns>Un sitio por server, en el orden del volcado; los server de stream y mail no figuran.</returns>
+    public static IReadOnlyList<NginxSite> Parse(string salida) => Leer(salida).Sitios;
+
+    /// <summary>Los server web de un volcado de <c>nginx -T</c> con los <c>upstream</c> y los <c>map</c> de http.</summary>
+    /// <param name="salida">El volcado, con una cabecera <c># configuration file</c> por archivo.</param>
+    /// <returns>Los sitios en el orden del volcado, con sus locations y la línea donde empieza cada server, y las tablas de nivel http; stream y mail no figuran.</returns>
+    public static ConfiguracionDeNginx Leer(string salida)
     {
+        var volcado = new VolcadoDeNginx(salida);
         var sitios = new List<NginxSite>();
+        var upstreams = new List<UpstreamDeNginx>();
+        var mapas = new List<MapDeNginx>();
+        var sentenciasDeHttp = volcado.SentenciasDeHttp();
+        var sentenciasPrincipales = volcado.SentenciasPrincipales();
 
-        var archivoActual = string.Empty;
-        var profundidad = 0;
-        var enServer = false;
-        var profundidadServer = 0;
-
-        var nombres = new List<string>();
-        var puertos = new List<int>();
-        string? raiz = null;
-
-        foreach (var lineaCruda in salida.ReplaceLineEndings("\n").Split('\n'))
+        foreach (var seccion in volcado.Secciones)
         {
-            var linea = lineaCruda.Trim();
-
-            // nginx -T antecede cada archivo con un comentario de configuración.
-            if (linea.StartsWith("# configuration file ", StringComparison.Ordinal))
+            foreach (var servidor in volcado.ServidoresWeb(seccion))
             {
-                archivoActual = linea["# configuration file ".Length..].TrimEnd(':');
-                continue;
+                var (sentencias, completo) = volcado.ExpandirServidor(servidor, seccion);
+
+                sitios.Add(LeerSitio(sentencias, completo, seccion.Ruta, sitios.Count) with
+                {
+                    Locations = LeerLocations(sentencias),
+                    Retorno = LeerRetorno(sentencias),
+                    LineaDeInicio = servidor.Linea,
+                    Certificados = CertificadosDeNginx.Declarados(sentencias, sentenciasDeHttp, volcado.Carpeta),
+                    Registros = RegistrosDeNginx.Leer(sentencias, sentenciasDeHttp, sentenciasPrincipales),
+                });
             }
 
-            if (linea.StartsWith('#') || linea.Length == 0)
+            upstreams.AddRange(volcado.BloquesWeb(seccion, "upstream").Select(LeerUpstream).OfType<UpstreamDeNginx>());
+            mapas.AddRange(volcado.BloquesWeb(seccion, "map").Select(LeerMapa).OfType<MapDeNginx>());
+        }
+
+        return new ConfiguracionDeNginx(sitios, upstreams, mapas);
+    }
+
+    /// <summary>Los <c>location</c> que son hijos directos del server, con la acción que declara cada uno.</summary>
+    /// <param name="sentencias">Las sentencias del server con sus <c>include</c> ya expandidos.</param>
+    /// <returns>Un location por bloque <c>location</c>, en orden; los <c>include</c> de adentro de un location no se expanden.</returns>
+    private static List<LocationDeNginx> LeerLocations(IReadOnlyList<DirectivaDeNginx> sentencias) =>
+        sentencias
+            .Where(s => s.Bloque is not null && s.Nombre == "location" && s.Palabras.Count > 1)
+            .Select(s =>
             {
-                continue;
-            }
+                var conModificador = s.Palabras.Count > 2 && s.Palabras[1] is "=" or "~" or "~*" or "^~";
+                var accion = AccionDelLocation(s.Bloque!);
 
-            var abre = linea.Count(c => c == '{');
-            var cierra = linea.Count(c => c == '}');
+                return new LocationDeNginx(
+                    conModificador ? s.Palabras[1] : string.Empty,
+                    conModificador ? s.Palabras[2] : s.Palabras[1],
+                    accion?.Nombre,
+                    accion is null ? null : string.Join(' ', accion.Argumentos));
+            })
+            .ToList();
 
-            if (!enServer && linea.StartsWith("server", StringComparison.Ordinal) && abre > 0)
+    /// <summary>La acción de un location: la primera de <c>proxy_pass</c>, <c>fastcgi_pass</c>, <c>grpc_pass</c>, <c>return</c>, <c>alias</c> y <c>root</c> que declara en su nivel.</summary>
+    /// <param name="bloque">Las sentencias del location.</param>
+    /// <returns>La sentencia de la acción, o null si no declara ninguna.</returns>
+    private static DirectivaDeNginx? AccionDelLocation(IReadOnlyList<DirectivaDeNginx> bloque)
+    {
+        foreach (var nombre in AccionesDeLocation)
+        {
+            if (bloque.FirstOrDefault(s => s.Bloque is null && s.Nombre == nombre && s.Palabras.Count > 1) is { } accion)
             {
-                enServer = true;
-                profundidadServer = profundidad;
-                nombres = [];
-                puertos = [];
-                raiz = null;
-            }
-            else if (enServer)
-            {
-                if (linea.StartsWith("server_name", StringComparison.Ordinal))
-                {
-                    nombres.AddRange(Valores(linea, "server_name"));
-                }
-                else if (linea.StartsWith("listen", StringComparison.Ordinal))
-                {
-                    foreach (var v in Valores(linea, "listen"))
-                    {
-                        var puerto = v.Contains(':', StringComparison.Ordinal)
-                            ? v[(v.LastIndexOf(':') + 1)..]
-                            : v;
-
-                        if (int.TryParse(puerto, out var p))
-                        {
-                            puertos.Add(p);
-                        }
-                    }
-                }
-                else if (linea.StartsWith("root", StringComparison.Ordinal))
-                {
-                    raiz = Valores(linea, "root").FirstOrDefault();
-                }
-            }
-
-            profundidad += abre - cierra;
-
-            if (enServer && profundidad <= profundidadServer)
-            {
-                enServer = false;
-
-                if (nombres.Count > 0 || puertos.Count > 0)
-                {
-                    sitios.Add(new NginxSite(
-                        $"{archivoActual}#{sitios.Count}",
-                        nombres.Distinct(StringComparer.Ordinal).ToList(),
-                        puertos.Distinct().ToList(),
-                        raiz,
-                        archivoActual));
-                }
+                return accion;
             }
         }
 
-        return sitios;
+        return null;
     }
 
-    private static IEnumerable<string> Valores(string linea, string directiva) =>
-        linea[directiva.Length..]
-            .TrimEnd(';', ' ')
-            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(v => v is not ("default_server" or "ssl" or "http2" or "ipv6only=on"));
+    private static readonly string[] AccionesDeLocation =
+        ["proxy_pass", "fastcgi_pass", "grpc_pass", "return", "alias", "root"];
+
+    /// <summary>Los argumentos del <c>return</c> que el server declara fuera de sus locations.</summary>
+    /// <param name="sentencias">Las sentencias del server con sus <c>include</c> ya expandidos.</param>
+    /// <returns>Los argumentos separados por un espacio; null si no hay un <c>return</c> a nivel del server.</returns>
+    private static string? LeerRetorno(IReadOnlyList<DirectivaDeNginx> sentencias) =>
+        sentencias.FirstOrDefault(s => s.Bloque is null && s.Nombre == "return" && s.Palabras.Count > 1) is { } retorno
+            ? string.Join(' ', retorno.Argumentos)
+            : null;
+
+    /// <summary>Lee un bloque <c>upstream</c> con sus servidores y sus marcas.</summary>
+    /// <param name="bloque">La sentencia <c>upstream nombre { ... }</c>.</param>
+    /// <returns>El upstream; null si el bloque no tiene nombre.</returns>
+    private static UpstreamDeNginx? LeerUpstream(DirectivaDeNginx bloque)
+    {
+        if (bloque.Palabras.Count < 2)
+        {
+            return null;
+        }
+
+        var servidores = (bloque.Bloque ?? [])
+            .Where(s => s.Bloque is null && s.Nombre == "server" && s.Palabras.Count > 1)
+            .Select(s =>
+            {
+                var marcas = s.Palabras.Skip(2).ToList();
+                var peso = marcas
+                    .Where(m => m.StartsWith("weight=", StringComparison.Ordinal))
+                    .Select(m => int.TryParse(m["weight=".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var valor) ? valor : 1)
+                    .FirstOrDefault(1);
+
+                return new ServidorDeUpstream(s.Palabras[1], peso, marcas.Contains("backup"), marcas.Contains("down"));
+            })
+            .ToList();
+
+        return new UpstreamDeNginx(bloque.Palabras[1], servidores);
+    }
+
+    /// <summary>Lee un bloque <c>map</c> con sus pares.</summary>
+    /// <param name="bloque">La sentencia <c>map $expresión $variable { ... }</c>.</param>
+    /// <returns>El map; null si le falta la expresión o la variable.</returns>
+    private static MapDeNginx? LeerMapa(DirectivaDeNginx bloque)
+    {
+        if (bloque.Palabras.Count < 3)
+        {
+            return null;
+        }
+
+        var entradas = (bloque.Bloque ?? [])
+            .Where(s => s.Bloque is null && s.Palabras.Count == 2 && s.Nombre != "include")
+            .Select(s => new EntradaDeMap(s.Palabras[0], s.Palabras[1]))
+            .ToList();
+
+        return new MapDeNginx(bloque.Palabras[1], bloque.Palabras[2], entradas);
+    }
+
+    /// <summary>Lee de las sentencias de un server sus nombres, sus escuchas, su raíz y si declara certificado.</summary>
+    /// <param name="sentencias">Las sentencias del server con sus <c>include</c> ya expandidos.</param>
+    /// <param name="completo">Si todos los <c>include</c> se resolvieron; si no, un server sin <c>listen</c> no recibe el puerto por omisión.</param>
+    /// <param name="archivo">El archivo donde se declara el server.</param>
+    /// <param name="orden">La posición del server entre los leídos.</param>
+    /// <returns>El sitio con lo que se pudo leer.</returns>
+    private static NginxSite LeerSitio(
+        IReadOnlyList<DirectivaDeNginx> sentencias, bool completo, string archivo, int orden)
+    {
+        var nombres = new List<string>();
+        var escuchas = new List<EscuchaDeNginx>();
+        string? raiz = null;
+        var declaraCertificado = false;
+
+        foreach (var sentencia in sentencias.Where(s => s.Bloque is null))
+        {
+            switch (sentencia.Nombre)
+            {
+                case "server_name":
+                    nombres.AddRange(sentencia.Argumentos);
+                    break;
+
+                case "listen":
+                    if (LeerEscucha(sentencia.Palabras) is { } escucha)
+                    {
+                        escuchas.Add(escucha);
+                    }
+
+                    break;
+
+                case "root":
+                    raiz = sentencia.Argumentos.FirstOrDefault() ?? raiz;
+                    break;
+
+                case "ssl_certificate":
+                    declaraCertificado = true;
+                    break;
+            }
+        }
+
+        if (escuchas.Count == 0 && completo)
+        {
+            escuchas.Add(new EscuchaDeNginx(null, PuertoPorOmision, false, false));
+        }
+
+        return new NginxSite(
+            $"{archivo}#{orden}",
+            nombres.Distinct(StringComparer.Ordinal).ToList(),
+            escuchas.Where(e => e.Puerto > 0).Select(e => e.Puerto).Distinct().ToList(),
+            raiz,
+            archivo,
+            escuchas,
+            declaraCertificado);
+    }
+
+    /// <summary>Lee un <c>listen</c> con su dirección, su puerto y sus marcas de TLS y de server por omisión.</summary>
+    /// <param name="palabras">La directiva y sus argumentos.</param>
+    /// <returns>La escucha, o null si el <c>listen</c> no trae argumentos.</returns>
+    internal static EscuchaDeNginx? LeerEscucha(IReadOnlyList<string> palabras)
+    {
+        if (palabras.Count < 2)
+        {
+            return null;
+        }
+
+        var (direccion, puerto) = SepararDireccion(palabras[1]);
+        var opciones = palabras.Skip(2).ToList();
+
+        return new EscuchaDeNginx(
+            direccion,
+            puerto,
+            opciones.Exists(o => o is "ssl" or "quic"),
+            opciones.Exists(o => o is "default_server" or "default"));
+    }
+
+    /// <summary>Separa el primer argumento de un <c>listen</c> en dirección y puerto.</summary>
+    /// <param name="texto">Un puerto, una dirección, una dirección con puerto, un IPv6 entre corchetes o un socket unix.</param>
+    /// <returns>La dirección, null si sólo hay puerto, y el puerto: 80 si no lo trae y 0 para un socket unix.</returns>
+    private static (string? Direccion, int Puerto) SepararDireccion(string texto)
+    {
+        if (texto.StartsWith("unix:", StringComparison.Ordinal))
+        {
+            return (texto, 0);
+        }
+
+        if (EsPuerto(texto, out var soloPuerto))
+        {
+            return (null, soloPuerto);
+        }
+
+        var cierre = texto.StartsWith('[') ? texto.IndexOf(']') : -1;
+        var separador = texto.LastIndexOf(':');
+
+        if (separador > cierre && separador > 0 && EsPuerto(texto[(separador + 1)..], out var puerto))
+        {
+            return (texto[..separador], puerto);
+        }
+
+        return (texto, PuertoPorOmision);
+    }
+
+    /// <summary>Si el texto es un número de puerto válido.</summary>
+    /// <param name="texto">El texto a interpretar.</param>
+    /// <param name="puerto">El número leído; sólo vale si el resultado es verdadero.</param>
+    /// <returns>Verdadero si son sólo dígitos y el número va de 1 a 65535.</returns>
+    private static bool EsPuerto(string texto, out int puerto) =>
+        int.TryParse(texto, NumberStyles.None, CultureInfo.InvariantCulture, out puerto)
+        && puerto is > 0 and <= 65535;
 }
 
+/// <summary>Interpreta la salida de <c>supervisorctl status</c>.</summary>
 public static class SupervisorStatusParser
 {
+    /// <summary>Los procesos de la salida de <c>supervisorctl status</c>.</summary>
+    /// <param name="salida">Una línea por proceso, con nombre, estado y detalle.</param>
+    /// <returns>Los procesos, en el orden de la salida; las líneas que no se entienden se descartan.</returns>
     public static IReadOnlyList<SupervisorProcess> Parse(string salida)
     {
         var resultado = new List<SupervisorProcess>();
@@ -453,8 +686,12 @@ public static class SupervisorStatusParser
 // Formato de plantilla y no {{json .}}: los campos vienen ya formateados en los dos casos.
 public static class DockerStatsParser
 {
+    /// <summary>La plantilla de <c>docker stats</c> que se pide: identificador, CPU y memoria separados por tabulaciones.</summary>
     public const string Format = "{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}";
 
+    /// <summary>El consumo de cada contenedor de la salida de <c>docker stats --no-stream</c>.</summary>
+    /// <param name="salida">Una línea por contenedor, con el formato de <see cref="Format"/>.</param>
+    /// <returns>El consumo indexado por identificador del contenedor.</returns>
     public static IReadOnlyDictionary<string, ContainerUsage> Parse(string salida)
     {
         var resultado = new Dictionary<string, ContainerUsage>(StringComparer.Ordinal);
@@ -548,6 +785,9 @@ public static class PuertosParser
 {
     private const string MarcaDeDuenos = "cmc:duenos";
 
+    /// <summary>Los puertos a la escucha de la salida de <c>ss</c> o <c>netstat</c>, con el dueño y el directorio de cada proceso si vienen.</summary>
+    /// <param name="salida">La salida de la tabla de sockets, seguida si existe del bloque de dueños.</param>
+    /// <returns>Los puertos, sin repetir la misma escucha de IPv4 e IPv6.</returns>
     public static IReadOnlyList<ListeningPort> Parse(string salida)
     {
         var resultado = new List<ListeningPort>();
@@ -972,7 +1212,8 @@ public static class RecursosDeDockerParser
                 (usos is null ? "uso desconocido" : $"{usos} contenedor(es)")
                 + (creada.Length > 0 ? $" · creada el {creada}" : string.Empty),
                 Bytes(Texto(imagen, "Size")),
-                usos == 0 ? UsoDeRecurso.SinUso : UsoDeRecurso.EnUso));
+                usos == 0 ? UsoDeRecurso.SinUso : UsoDeRecurso.EnUso,
+                IdentificadorDeImagen(Texto(imagen, "Repository"), Texto(imagen, "Tag"), Texto(imagen, "ID"))));
         }
 
         foreach (var contenedor in Lista(raiz, "Containers"))
@@ -999,10 +1240,29 @@ public static class RecursosDeDockerParser
                 (usos is null ? "uso desconocido" : $"{usos} contenedor(es)")
                 + (proyecto is null ? string.Empty : $" · stack {proyecto}"),
                 Bytes(Texto(volumen, "Size")),
-                usos == 0 ? UsoDeRecurso.SinUso : UsoDeRecurso.EnUso));
+                usos == 0 ? UsoDeRecurso.SinUso : UsoDeRecurso.EnUso,
+                nombre.Length > 0 ? nombre : null,
+                proyecto is { Length: > 0 } ? proyecto : null));
         }
 
         return recursos;
+    }
+
+    /// <summary>Con qué se nombra una imagen en un comando de borrado: la referencia si tiene repositorio y etiqueta, y si no su identificador.</summary>
+    /// <param name="repositorio">El repositorio, o «&lt;none&gt;».</param>
+    /// <param name="etiqueta">La etiqueta, o «&lt;none&gt;».</param>
+    /// <param name="id">El identificador, con o sin «sha256:».</param>
+    /// <returns>Como «api:v1» o «0123456789ab»; null si no hay ninguno de los dos.</returns>
+    internal static string? IdentificadorDeImagen(string repositorio, string etiqueta, string id)
+    {
+        if (repositorio is not ("" or "<none>") && etiqueta is not ("" or "<none>"))
+        {
+            return $"{repositorio}:{etiqueta}";
+        }
+
+        var corto = id.Replace("sha256:", string.Empty, StringComparison.Ordinal);
+
+        return corto.Length > 0 ? corto : null;
     }
 
     /// <summary>El nombre de una imagen: repositorio y etiqueta, o el identificador corto si no tiene.</summary>

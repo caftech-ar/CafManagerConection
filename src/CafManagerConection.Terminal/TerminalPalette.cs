@@ -69,20 +69,28 @@ public sealed class TerminalPalette
         BuildExtended();
     }
 
+    /// <summary>Si es la paleta del tema oscuro.</summary>
     public bool IsDark { get; }
 
+    /// <summary>Color del texto por omisión.</summary>
     public Color Foreground { get; }
 
+    /// <summary>Color del fondo por omisión.</summary>
     public Color Background { get; }
 
+    /// <summary>Fondo de las coincidencias de búsqueda.</summary>
     public Color FondoCoincidencia { get; }
 
+    /// <summary>Fondo de la coincidencia actual de la búsqueda.</summary>
     public Color FondoCoincidenciaActual { get; }
 
+    /// <summary>Color del texto sobre una coincidencia de búsqueda.</summary>
     public Color TextoSobreCoincidencia { get; }
 
+    /// <summary>La paleta del tema oscuro.</summary>
     public static TerminalPalette Dark { get; } = new(true);
 
+    /// <summary>La paleta del tema claro.</summary>
     public static TerminalPalette Light { get; } = new(false);
 
     /// <summary>La paleta del tema pedido.</summary>
@@ -129,6 +137,11 @@ public sealed class TerminalPalette
         }
     }
 
+    /// <summary>Resuelve el color de una celda.</summary>
+    /// <param name="index">Índice de la paleta, un RGB con <see cref="TerminalCell.RgbFlag"/> o <see cref="TerminalCell.DefaultColor"/>.</param>
+    /// <param name="isBackground">Si es el color de fondo.</param>
+    /// <param name="flags">Los atributos de la celda; la negrita aclara los ocho colores básicos del texto.</param>
+    /// <returns>El color a dibujar.</returns>
     public Color Resolve(int index, bool isBackground, CellFlags flags)
     {
         if (index == TerminalCell.DefaultColor)

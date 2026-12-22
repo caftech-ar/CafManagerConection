@@ -27,10 +27,17 @@ public partial class ProcesosPanel : UserControl
     /// <summary>Los PID desplegados, para que un refresco no cierre lo que el usuario abrió.</summary>
     private readonly HashSet<int> _desplegados = [];
 
+    /// <summary>El PID del proceso elegido, para volver a marcarlo tras cada lectura; null si no hay ninguno.</summary>
+    private int? _elegido;
+
     private CriterioDeProcesos _criterio = CriterioDeProcesos.Cpu;
     private ResultadoDeSondeo? _sondeo;
     private bool _leyendo;
 
+    /// <summary>Arma el panel de procesos de una sesión; el reloj no arranca hasta <see cref="Iniciar"/>.</summary>
+    /// <param name="monitor">La muestra de procesos compartida con el panel de estado.</param>
+    /// <param name="ajustes">Preferencias de la aplicación, de donde sale el intervalo de muestreo.</param>
+    /// <param name="verProceso">Abre la ficha de un proceso; null si no hay.</param>
     public ProcesosPanel(
         MonitorDeProcesos monitor,
         IAppSettingsService ajustes,
@@ -58,17 +65,16 @@ public partial class ProcesosPanel : UserControl
 
         Loaded += async (_, _) =>
             AplicarIntervalo(await _ajustes.GetStatusIntervalAsync().ConfigureAwait(true));
-
-        // Al cambiar de panel el control sale del árbol visual: sin esto el reloj queda huérfano muestreando un panel que nadie mira.
-        Unloaded += (_, _) => Detener();
     }
 
+    /// <summary>Arranca el muestreo por reloj y lee una vez enseguida; quien lo aloja lo arranca y lo detiene según lo que esté a la vista.</summary>
     public void Iniciar()
     {
         _reloj.Start();
         _ = LeerAsync();
     }
 
+    /// <summary>Detiene el muestreo por reloj.</summary>
     public void Detener() => _reloj.Stop();
 
     /// <summary>Qué se sabe de la escalada de esta sesión: sin esto el botón no aparece.</summary>
@@ -218,12 +224,19 @@ public partial class ProcesosPanel : UserControl
         _resumen.Foreground = (Brush)FindResource("Destructivo");
     }
 
+    /// <summary>Dibuja el árbol y el resumen de una lectura, conservando el proceso elegido, el foco y el desplazamiento.</summary>
+    /// <param name="filas">Los procesos leídos del servidor.</param>
     private void Pintar(IReadOnlyList<ProcesoMedido> filas)
     {
         var indice = new IndiceDeProcesos(filas);
         var raices = OrdenDeProcesos.Primeros(filas, _criterio, CuantasFilas);
 
-        _arbol.ItemsSource = raices.Select(p => Nodo(indice.Subarbol(p))).ToList();
+        if (_elegido is { } pid && !filas.Any(p => p.Pid == pid))
+        {
+            _elegido = null;
+        }
+
+        ReemplazarFilas(raices.Select(p => Nodo(indice.Subarbol(p))).ToList());
 
         _resumen.Foreground = (Brush)FindResource("TextoTenue");
 
@@ -234,6 +247,97 @@ public partial class ProcesosPanel : UserControl
               + $"orden por {Criterio()}"
             : $"{filas.Count} procesos · el % de CPU sale en la próxima lectura, "
               + "que es la diferencia contra ésta";
+    }
+
+    /// <summary>Cambia las filas raíz del árbol y deja como estaban el proceso elegido, el foco de teclado y la posición vertical.</summary>
+    /// <param name="raices">Las filas raíz nuevas, ya con su elegido y sus desplegados marcados.</param>
+    private void ReemplazarFilas(IReadOnlyList<FilaDeProceso> raices)
+    {
+        var teniaFoco = _arbol.IsKeyboardFocusWithin;
+        var desplazador = BuscarDesplazador(_arbol);
+        var desplazamiento = desplazador?.VerticalOffset ?? 0;
+
+        _arbol.ItemsSource = raices;
+        _arbol.UpdateLayout();
+
+        if (teniaFoco)
+        {
+            ContenedorDelElegido(raices)?.Focus();
+        }
+
+        desplazador?.ScrollToVerticalOffset(desplazamiento);
+    }
+
+    /// <summary>Devuelve el contenedor visual del proceso elegido, o null si no hay elegido o no está dibujado.</summary>
+    /// <param name="raices">Las filas raíz que muestra el árbol.</param>
+    private TreeViewItem? ContenedorDelElegido(IReadOnlyList<FilaDeProceso> raices)
+    {
+        if (_elegido is not { } pid)
+        {
+            return null;
+        }
+
+        var camino = CaminoHasta(raices, pid);
+        ItemsControl actual = _arbol;
+
+        foreach (var fila in camino)
+        {
+            if (actual.ItemContainerGenerator.ContainerFromItem(fila) is not TreeViewItem contenedor)
+            {
+                return null;
+            }
+
+            actual = contenedor;
+        }
+
+        return camino.Count > 0 ? actual as TreeViewItem : null;
+    }
+
+    /// <summary>Devuelve las filas que llevan desde una raíz hasta el proceso con ese PID, ambas puntas incluidas.</summary>
+    /// <param name="raices">Las filas por donde empezar a buscar.</param>
+    /// <param name="pid">El PID buscado.</param>
+    /// <returns>El recorrido de arriba hacia abajo, o una lista vacía si el proceso no está.</returns>
+    public static IReadOnlyList<FilaDeProceso> CaminoHasta(IReadOnlyList<FilaDeProceso> raices, int pid)
+    {
+        foreach (var raiz in raices)
+        {
+            if (raiz.Pid == pid)
+            {
+                return [raiz];
+            }
+
+            var resto = CaminoHasta(raiz.Hijos, pid);
+
+            if (resto.Count > 0)
+            {
+                return [raiz, .. resto];
+            }
+        }
+
+        return [];
+    }
+
+    /// <summary>Busca el primer visor con desplazamiento dentro de un elemento visual.</summary>
+    /// <param name="raiz">El elemento desde donde buscar.</param>
+    /// <returns>El visor con desplazamiento, o null si la plantilla todavía no se aplicó.</returns>
+    private static ScrollViewer? BuscarDesplazador(DependencyObject raiz)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(raiz); i++)
+        {
+            var hijo = VisualTreeHelper.GetChild(raiz, i);
+
+            if (hijo is ScrollViewer desplazador)
+            {
+                return desplazador;
+            }
+
+            if (BuscarDesplazador(hijo) is { } interno)
+            {
+                return interno;
+            }
+        }
+
+        return null;
     }
 
     private string Criterio() => _criterio switch
@@ -275,8 +379,14 @@ public partial class ProcesosPanel : UserControl
             p.Nombre,
             [.. nodo.Hijos.Select(Nodo)],
             _desplegados.Contains(p.Pid),
-            Desplegar);
+            Desplegar,
+            _elegido == p.Pid,
+            Elegir);
     }
+
+    /// <summary>Recuerda el proceso que el usuario eligió para volver a marcarlo en la lectura siguiente.</summary>
+    /// <param name="pid">El PID del proceso que quedó elegido.</param>
+    private void Elegir(int pid) => _elegido = pid;
 
     private void Desplegar(int pid, bool abierto)
     {
@@ -319,7 +429,7 @@ public partial class ProcesosPanel : UserControl
         _ = abrir(fila.Pid, fila.Comando);
     }
 
-    /// <summary>Una fila del árbol de procesos, con sus hijos y si el usuario la dejó abierta.</summary>
+    /// <summary>Una fila del árbol de procesos, con sus hijos, si el usuario la dejó abierta y si es la elegida.</summary>
     public sealed class FilaDeProceso(
         int pid,
         string nombre,
@@ -332,9 +442,12 @@ public partial class ProcesosPanel : UserControl
         string comando,
         IReadOnlyList<FilaDeProceso> hijos,
         bool expandido,
-        Action<int, bool> recordar)
+        Action<int, bool> recordar,
+        bool seleccionado,
+        Action<int> elegir)
     {
         private bool _expandido = expandido;
+        private bool _seleccionado = seleccionado;
 
         public int Pid => pid;
 
@@ -375,6 +488,22 @@ public partial class ProcesosPanel : UserControl
             {
                 _expandido = value;
                 recordar(pid, value);
+            }
+        }
+
+        /// <summary>Si la fila está elegida; el contenedor propio del árbol la ata a IsSelected y sólo se avisa al marcarla.</summary>
+        public bool Seleccionado
+        {
+            get => _seleccionado;
+
+            set
+            {
+                _seleccionado = value;
+
+                if (value)
+                {
+                    elegir(pid);
+                }
             }
         }
     }

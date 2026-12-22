@@ -14,23 +14,23 @@
     <SolidColorBrush x:Key="PrimarioTexto" Color="#FFFFFFFF" />
     <SolidColorBrush x:Key="Destructivo" Color="#FFDC2626" />
 
-    <SolidColorBrush x:Key="MedidaNormal" Color="#FF16A34A" />
+    <SolidColorBrush x:Key="MedidaNormal" Color="#FF15803D" />
 
     <!-- El ámbar brillante de los estados no llega a 4,5:1 como texto sobre fondo claro -->
     <SolidColorBrush x:Key="MedidaAdvertencia" Color="#FFB45309" />
     <SolidColorBrush x:Key="MedidaCritica" Color="#FFDC2626" />
 
     <SolidColorBrush x:Key="EstadoConectado" Color="#FF16A34A" />
-    <SolidColorBrush x:Key="EstadoConectando" Color="#FFCA8A04" />
+    <SolidColorBrush x:Key="EstadoConectando" Color="#FFA16207" />
     <SolidColorBrush x:Key="EstadoError" Color="#FFDC2626" />
-    <SolidColorBrush x:Key="EstadoInactivo" Color="#FFA1A1AA" />
+    <SolidColorBrush x:Key="EstadoInactivo" Color="#FF71717A" />
 
     <SolidColorBrush x:Key="ProtocoloRdp" Color="#FF2563EB" />
     <SolidColorBrush x:Key="ProtocoloSsh" Color="#FF16A34A" />
     <SolidColorBrush x:Key="ProtocoloWeb" Color="#FFEA8C3A" />
 
-    <SolidColorBrush x:Key="Pulgar" Color="#40000000" />
-    <SolidColorBrush x:Key="PulgarActivo" Color="#77000000" />
+    <SolidColorBrush x:Key="Pulgar" Color="#80000000" />
+    <SolidColorBrush x:Key="PulgarActivo" Color="#A0000000" />
 
     <!-- Mismos valores que en Themes/Paleta.Oscuro.xaml: la consola no sigue al tema -->
     <SolidColorBrush x:Key="FondoConsola" Color="#FF0C0C0C" />
@@ -38,7 +38,7 @@
     <SolidColorBrush x:Key="BordeConsola" Color="#FF60606B" />
     <SolidColorBrush x:Key="TextoConsola" Color="#FFD4D4D8" />
     <SolidColorBrush x:Key="TextoConsolaFuerte" Color="#FFFAFAFA" />
-    <SolidColorBrush x:Key="TextoConsolaTenue" Color="#FF8A8A8A" />
+    <SolidColorBrush x:Key="TextoConsolaTenue" Color="#FF9A9AA3" />
     <SolidColorBrush x:Key="RealceConsola" Color="#26FFFFFF" />
     <SolidColorBrush x:Key="RealceConsolaFuerte" Color="#3DFFFFFF" />
     <SolidColorBrush x:Key="PulgarConsola" Color="#50FFFFFF" />

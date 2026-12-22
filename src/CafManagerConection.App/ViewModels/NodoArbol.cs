@@ -325,6 +325,39 @@ public sealed class NodoArbol : INotifyPropertyChanged
         }
     }
 
+    /// <summary>Las conexiones que cuelgan de las raíces, sin las carpetas, en el orden en que las muestra el árbol.</summary>
+    /// <param name="raices">Los nodos de primer nivel.</param>
+    /// <returns>Cada nodo que no es carpeta, esté a la vista o no.</returns>
+    public static IReadOnlyList<NodoArbol> Conectables(IEnumerable<NodoArbol> raices) =>
+        [.. raices.SelectMany(r => r.Recorrer()).Where(n => !n.EsCarpeta)];
+
+    /// <summary>Los nodos que se ven, en el orden del árbol: los hijos de un nodo sólo aparecen si está expandido.</summary>
+    /// <param name="raices">Los nodos de primer nivel.</param>
+    /// <returns>Los nodos a la vista, de arriba hacia abajo.</returns>
+    public static IEnumerable<NodoArbol> Visibles(IEnumerable<NodoArbol> raices)
+    {
+        foreach (var raiz in raices)
+        {
+            yield return raiz;
+
+            if (!raiz.Expandido)
+            {
+                continue;
+            }
+
+            foreach (var hijo in Visibles(raiz.Hijos))
+            {
+                yield return hijo;
+            }
+        }
+    }
+
+    /// <summary>La primera conexión de las que se ven, saltando las carpetas.</summary>
+    /// <param name="raices">Los nodos de primer nivel.</param>
+    /// <returns>El primer nodo a la vista que no es carpeta, o <c>null</c> si no hay ninguno.</returns>
+    public static NodoArbol? PrimeraConectableVisible(IEnumerable<NodoArbol> raices) =>
+        Visibles(raices).FirstOrDefault(n => !n.EsCarpeta);
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
     private void Asignar<T>(ref T campo, T valor, [CallerMemberName] string? propiedad = null)

@@ -4,13 +4,18 @@ using CafManagerConection.UseCases.Abstractions;
 
 namespace CafManagerConection.Platform;
 
+/// <summary>Qué se le pide a un contenedor.</summary>
 public enum AccionDeContenedor
 {
+    /// <summary>Arrancar el contenedor.</summary>
     Iniciar,
+    /// <summary>Detener el contenedor.</summary>
     Detener,
+    /// <summary>Reiniciar el contenedor.</summary>
     Reiniciar,
 }
 
+/// <summary>Acciones sobre los contenedores y los stacks compose de un servidor, y lectura de su ficha.</summary>
 public sealed class ControlDeDocker
 {
     private readonly IEjecutorConPrivilegios _runner;
@@ -23,6 +28,12 @@ public sealed class ControlDeDocker
     /// <summary>Tiempo límite de un pull o un up -d: con varias imágenes grandes sobre un enlace lento, diez segundos no alcanzan ni para empezar.</summary>
     public const int TiempoLimiteDeComposeSegundos = 900;
 
+    /// <summary>Control de Docker sobre un servidor.</summary>
+    /// <param name="runner">Ejecuta los comandos, con reintento por sudo.</param>
+    /// <param name="timeoutSeconds">Tiempo límite de cada comando.</param>
+    /// <param name="logger">Registro de las acciones; null para no registrar.</param>
+    /// <param name="connectionId">La conexión a la que se atribuyen las acciones en el registro.</param>
+    /// <param name="timeoutDeComposeSegundos">Tiempo límite de un pull o un up -d.</param>
     public ControlDeDocker(
         IEjecutorConPrivilegios runner,
         int timeoutSeconds = 30,
@@ -38,15 +49,24 @@ public sealed class ControlDeDocker
         _streamer = runner as ISeguidorDeRegistro;
     }
 
+    /// <summary>Si el servidor tiene un canal para seguir el registro de un contenedor en vivo.</summary>
     public bool PuedeSeguirRegistro => _streamer is not null;
 
-    /// <summary>Cada línea nueva del registro del contenedor llega a <paramref name="onLinea"/>.</summary>
+    /// <summary>Cada línea nueva del registro del contenedor llega a <paramref name="onLinea"/>; Docker se usa con sudo sin contraseña si el usuario no puede sin privilegios.</summary>
+    /// <param name="contenedor">El nombre del contenedor.</param>
+    /// <param name="onLinea">Recibe cada línea, desde otro hilo.</param>
+    /// <param name="onCerrado">Recibe el motivo cuando el canal se corta; si Docker exige sudo con contraseña, lo dice.</param>
+    /// <param name="ct">Cancela la apertura.</param>
+    /// <param name="opciones">Cuántas líneas, desde cuándo, con hora y con qué texto; null para las últimas 200 sin filtro.</param>
     /// <returns>Desecharlo es lo único que cierra la conexión SSH; sin eso <c>docker logs -f</c> sigue corriendo allá.</returns>
+    /// <exception cref="InvalidOperationException">El servidor no tiene canal de registro en vivo.</exception>
+    /// <exception cref="ArgumentException">El nombre o las opciones no son válidos.</exception>
     public async Task<IAsyncDisposable> SeguirRegistroAsync(
         string contenedor,
         Action<string> onLinea,
         Action<string?> onCerrado,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        OpcionesDeRegistro? opciones = null)
     {
         if (_streamer is null)
         {
@@ -60,19 +80,77 @@ public sealed class ControlDeDocker
                 $"«{contenedor}» no parece un nombre de contenedor.", nameof(contenedor));
         }
 
+        var comando = ComandosDeRegistro.DeContenedor(
+            contenedor, opciones ?? new OpcionesDeRegistro(), seguir: true);
+
         _logger?.PlatformActionPerformed(_conexion, "docker logs -f");
 
+        var permiso = new RechazoDelSeguimiento();
+
         return await _streamer.SeguirAsync(
-                $"docker logs -f --tail 200 {contenedor} 2>&1", onLinea, onCerrado, ct)
+                comando, permiso.Filtrar(onLinea), permiso.Cerrar(onCerrado), ct)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>Distingue un seguimiento que se cortó porque Docker exige sudo con contraseña de uno que se cortó por otra causa.</summary>
+    internal sealed class RechazoDelSeguimiento
+    {
+        private int _rechazado;
+        private int _llegoContenido;
+
+        /// <summary>Envuelve el receptor de líneas: el rechazo de permiso que abre el flujo se anota y no llega a quien mira; desde la primera línea que no es rechazo todo pasa.</summary>
+        /// <param name="destino">Quien recibe las líneas del registro.</param>
+        /// <returns>El receptor que filtra el rechazo inicial.</returns>
+        public Action<string> Filtrar(Action<string> destino) => linea =>
+        {
+            if (Volatile.Read(ref _llegoContenido) == 0 && ComandosDeRegistro.EsRechazo(linea))
+            {
+                Interlocked.Exchange(ref _rechazado, 1);
+                return;
+            }
+
+            Interlocked.Exchange(ref _llegoContenido, 1);
+            destino(linea);
+        };
+
+        /// <summary>Envuelve el aviso de cierre: si hubo rechazo de permiso, el motivo es que Docker necesita sudo.</summary>
+        /// <param name="destino">Quien recibe el motivo del cierre.</param>
+        /// <returns>El aviso que reemplaza el motivo cuando corresponde.</returns>
+        public Action<string?> Cerrar(Action<string?> destino) => motivo =>
+            destino(Volatile.Read(ref _rechazado) != 0
+                ? $"{ComandosDeRegistro.DockerNecesitaSudo} y sudo pide contraseña: el seguimiento en vivo no puede continuar. Seguilo desde el terminal de la sesión."
+                : motivo);
     }
 
     /// <summary>El nombre viene de <c>docker ps</c> y termina en una línea con sudo: uno con <c>;</c> ejecutaría cualquier cosa.</summary>
     private static readonly Regex NombreValido =
         new("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$", RegexOptions.Compiled);
 
+    /// <summary>Si un texto sirve como nombre de contenedor o de proyecto compose.</summary>
+    /// <param name="nombre">El nombre a revisar.</param>
+    /// <returns>Verdadero si es un nombre que Docker acepta; falso si es null o trae caracteres que no corresponden.</returns>
     public static bool EsNombreValido(string? nombre) =>
         nombre is not null && NombreValido.IsMatch(nombre);
+
+    /// <summary>El guion que abre bash dentro del contenedor y, si no lo tiene, sh.</summary>
+    private const string GuionDelShellDelContenedor = "command -v bash >/dev/null && exec bash || exec sh";
+
+    /// <summary>El comando que abre un shell interactivo dentro del contenedor, para escribirlo en el prompt de la sesión.</summary>
+    /// <param name="contenedor">El nombre del contenedor; uno que no parezca un nombre no arma ningún comando.</param>
+    /// <param name="conSudo">Si el comando lleva <c>sudo</c> delante, para un servidor donde Docker lo exige.</param>
+    /// <returns>El comando con el nombre entre comillas; null si el nombre no es válido.</returns>
+    public static string? ComandoParaEntrar(string? contenedor, bool conSudo)
+    {
+        if (!EsNombreValido(contenedor) || contenedor!.Any(char.IsControl))
+        {
+            return null;
+        }
+
+        var comando = $"docker exec -it {ShellPosix.EntreComillas(contenedor!)} "
+                      + $"sh -c {ShellPosix.EntreComillas(GuionDelShellDelContenedor)}";
+
+        return conSudo ? $"sudo {comando}" : comando;
+    }
 
     /// <summary>Inicia, detiene o reinicia un contenedor.</summary>
     /// <param name="accion">Qué hacer.</param>
@@ -99,7 +177,10 @@ public sealed class ControlDeDocker
         _logger?.PlatformActionPerformed(_conexion, $"docker {verbo}");
 
         var (ok, salida, error) = await _runner
-            .RunWithSudoAsync($"docker {verbo} {contenedor}", _timeout, ct)
+            .RunWithSudoAsync(
+                $"docker {verbo} {contenedor}",
+                Math.Max(_timeout, TiempoLimiteDeAccionSobreContenedorSegundos),
+                ct)
             .ConfigureAwait(false);
 
         if (ok)
@@ -112,22 +193,38 @@ public sealed class ControlDeDocker
         return InventoryResult<string>.Fail(
             string.IsNullOrWhiteSpace(texto)
                 ? $"Docker no contestó nada al pedirle {verbo}."
-                : texto.Trim());
+                : ConAvisoDeTiempoAgotado(texto.Trim()));
     }
+
+    /// <summary>Tiempo límite de iniciar, detener o reiniciar un contenedor: <c>docker stop</c> espera hasta 10 s a que cierre antes de forzarlo, o lo que declare <c>stop_grace_period</c>.</summary>
+    private const int TiempoLimiteDeAccionSobreContenedorSegundos = 60;
+
+    /// <summary>Aclara en el mensaje de un tiempo agotado que la acción pudo haber terminado igual en el servidor.</summary>
+    /// <param name="mensaje">Lo que informó el ejecutor.</param>
+    /// <param name="queRevisar">Qué conviene mirar en el servidor para saber cómo quedó.</param>
+    /// <returns>El mensaje con la aclaración si fue un tiempo agotado; si no, tal cual.</returns>
+    private static string ConAvisoDeTiempoAgotado(
+        string mensaje, string queRevisar = "el estado actual del contenedor") =>
+        mensaje.Contains("excedió los", StringComparison.OrdinalIgnoreCase)
+        || mensaje.Contains("timed out", StringComparison.OrdinalIgnoreCase)
+            ? $"{mensaje} La acción pudo haber terminado igual en el servidor: revisá {queRevisar}."
+            : mensaje;
 
     /// <summary>Ejecuta <c>docker compose pull</c>, <c>up -d</c> o las dos sobre un proyecto, entregando la salida mientras llega.</summary>
     /// <param name="accion">Qué pasos se ejecutan.</param>
     /// <param name="destino">El proyecto, como lo devuelve <see cref="ResolverDestinoAsync"/>.</param>
     /// <param name="alRecibir">Recibe cada línea de la salida, desde otro hilo; null si sólo interesa el final.</param>
     /// <param name="ct">Cancela la ejecución; lo que compose ya hizo en el servidor queda hecho.</param>
+    /// <param name="servicio">El servicio sobre el que actúan los pasos, con el nombre validado; null si actúan sobre el proyecto entero.</param>
     /// <returns>El desenlace con la salida entera. Si falta el archivo compose o el directorio no se ejecuta nada y se dice cuál falta.</returns>
     public async Task<ResultadoDeCompose> EjecutarComposeAsync(
         AccionDeCompose accion,
         DestinoDeCompose destino,
         Action<string>? alRecibir = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? servicio = null)
     {
-        if (ComandosDeCompose.Validar(destino) is { } problema)
+        if (ComandosDeCompose.Validar(destino, servicio) is { } problema)
         {
             return new ResultadoDeCompose(DesenlaceDeCompose.NoSeEjecuto, problema);
         }
@@ -138,14 +235,14 @@ public sealed class ControlDeDocker
 
         var (ok, salida, error) = await _runner
             .EjecutarEnVivoAsync(
-                ComandosDeCompose.Armar(accion, destino),
+                ComandosDeCompose.Armar(accion, destino, servicio),
                 _timeoutDeCompose,
                 alRecibir ?? (_ => { }),
-                escalarSi: s => ComandosDeCompose.PasosQueEmpezaron(accion, s) == 0,
+                escalarSi: s => ComandosDeCompose.DebeEscalarse(accion, s, servicio),
                 ct)
             .ConfigureAwait(false);
 
-        return ComandosDeCompose.Interpretar(accion, ok, salida, error);
+        return ComandosDeCompose.Interpretar(accion, ok, salida, error, servicio);
     }
 
     /// <summary>Arma el destino de compose con las etiquetas que tienen ahora los contenedores del proyecto, leídas con <c>docker inspect</c>.</summary>
@@ -163,7 +260,7 @@ public sealed class ControlDeDocker
 
         var filtro = ShellPosix.EntreComillas($"label=com.docker.compose.project={proyecto}");
 
-        var guion = $"ids=$(docker ps -aq --filter {filtro})\n"
+        var guion = $"ids=$(docker ps -aq --filter {filtro}) || exit 1\n"
                     + "if [ -n \"$ids\" ]; then docker inspect --format "
                     + ShellPosix.EntreComillas(FormatoDeEtiquetas)
                     + " $ids; fi";
@@ -183,18 +280,19 @@ public sealed class ControlDeDocker
             DestinoDeCompose.Resolver(proyecto, proyectos, LeerEtiquetas(proyecto, salida)));
     }
 
-    /// <summary>Una línea por contenedor con un arreglo JSON: id, nombre, working_dir, config_files y environment_file.</summary>
+    /// <summary>Una línea por contenedor con un arreglo JSON: id, nombre, working_dir, config_files, environment_file y oneoff.</summary>
     // Cada valor sale entero y escapado: en la columna Labels de docker ps un «,clave=valor»
     // metido en otra etiqueta se confunde con una etiqueta propia.
     private const string FormatoDeEtiquetas =
         "[{{json .Id}},{{json .Name}}"
         + ",{{json (index .Config.Labels \"com.docker.compose.project.working_dir\")}}"
         + ",{{json (index .Config.Labels \"com.docker.compose.project.config_files\")}}"
-        + ",{{json (index .Config.Labels \"com.docker.compose.project.environment_file\")}}]";
+        + ",{{json (index .Config.Labels \"com.docker.compose.project.environment_file\")}}"
+        + ",{{json (index .Config.Labels \"com.docker.compose.oneoff\")}}]";
 
     /// <summary>Los contenedores del proyecto con sus etiquetas, desde la salida de <see cref="FormatoDeEtiquetas"/>.</summary>
     /// <param name="proyecto">El proyecto al que pertenecen todos.</param>
-    /// <param name="salida">Una línea por contenedor; las que no son un arreglo de cinco textos se descartan.</param>
+    /// <param name="salida">Una línea por contenedor; las que no son un arreglo de seis textos se descartan.</param>
     /// <returns>Los contenedores, sin imagen ni estado.</returns>
     internal static IReadOnlyList<ContainerInfo> LeerEtiquetas(string proyecto, string salida)
     {
@@ -213,7 +311,7 @@ public sealed class ControlDeDocker
                 continue;
             }
 
-            if (valores is not { Length: 5 } || string.IsNullOrEmpty(valores[0]))
+            if (valores is not { Length: 6 } || string.IsNullOrEmpty(valores[0]))
             {
                 continue;
             }
@@ -230,7 +328,8 @@ public sealed class ControlDeDocker
                 proyecto,
                 ComposeWorkingDir: Valor(2),
                 ComposeConfigFiles: Valor(3),
-                ComposeEnvironmentFile: Valor(4)));
+                ComposeEnvironmentFile: Valor(4),
+                ComposeOneOff: EsOneOff(valores[5])));
         }
 
         return contenedores;
@@ -251,7 +350,7 @@ public sealed class ControlDeDocker
 
         var filtro = ShellPosix.EntreComillas($"label=com.docker.compose.project={proyecto}");
 
-        var guion = $"ids=$(docker ps -aq --filter {filtro})\n"
+        var guion = $"ids=$(docker ps -aq --filter {filtro}) || exit 1\n"
                     + "if [ -n \"$ids\" ]; then docker inspect --format "
                     + ShellPosix.EntreComillas(FormatoDelStack)
                     + " $ids; fi";
@@ -293,6 +392,61 @@ public sealed class ControlDeDocker
         return InventoryResult<RecursosDeDocker>.Ok(recursos);
     }
 
+    /// <summary>Tiempo límite de borrar un recurso o vaciar la caché: <c>docker builder prune</c> y <c>docker volume rm</c> sobre varios GiB tardan más que una lectura.</summary>
+    private const int TiempoLimiteDeLimpiezaSegundos = 300;
+
+    /// <summary>Borra una imagen o un volumen sin uso por su identificador real.</summary>
+    /// <param name="recurso">La imagen o el volumen; uno que no pase <see cref="ComandosDeLimpieza.Validar"/> no se envía.</param>
+    /// <param name="ct">Cancela la acción.</param>
+    /// <returns>Lo que dijo Docker, o el motivo por el que no se pudo.</returns>
+    public Task<InventoryResult<string>> BorrarRecursoAsync(
+        RecursoDeDocker recurso, CancellationToken ct = default)
+    {
+        if (ComandosDeLimpieza.Validar(recurso) is { } problema)
+        {
+            return Task.FromResult(InventoryResult<string>.Fail($"{problema} No se envió nada."));
+        }
+
+        return EjecutarLimpiezaAsync(
+            ComandosDeLimpieza.Armar(recurso)!,
+            recurso.Clase == ClaseDeRecurso.Imagen ? "docker image rm" : "docker volume rm",
+            ct);
+    }
+
+    /// <summary>Vacía la caché de compilación entera.</summary>
+    /// <param name="ct">Cancela la acción.</param>
+    /// <returns>Lo que dijo Docker, o el motivo por el que no se pudo.</returns>
+    public Task<InventoryResult<string>> LimpiarCacheAsync(CancellationToken ct = default) =>
+        EjecutarLimpiezaAsync(ComandosDeLimpieza.LimpiarCache, "docker builder prune", ct);
+
+    /// <summary>Ejecuta un comando de limpieza con el tiempo límite propio y el sudo que resuelve el ejecutor.</summary>
+    /// <param name="comando">El comando ya armado y validado.</param>
+    /// <param name="accion">El verbo que se anota en el registro de la aplicación, sin el recurso.</param>
+    /// <param name="ct">Cancela la acción.</param>
+    /// <returns>La salida de Docker si salió bien, o su error si no.</returns>
+    private async Task<InventoryResult<string>> EjecutarLimpiezaAsync(
+        string comando, string accion, CancellationToken ct)
+    {
+        _logger?.PlatformActionPerformed(_conexion, accion);
+
+        var (ok, salida, error) = await _runner
+            .RunWithSudoAsync(comando, Math.Max(_timeout, TiempoLimiteDeLimpiezaSegundos), ct)
+            .ConfigureAwait(false);
+
+        if (ok)
+        {
+            return InventoryResult<string>.Ok(
+                string.IsNullOrWhiteSpace(salida) ? $"Listo: {comando}" : salida.Trim());
+        }
+
+        var texto = string.IsNullOrWhiteSpace(error) ? salida : error;
+
+        return InventoryResult<string>.Fail(
+            string.IsNullOrWhiteSpace(texto)
+                ? $"Docker no contestó nada al pedirle {accion}."
+                : ConAvisoDeTiempoAgotado(texto.Trim(), "lo que quedó en la solapa Recursos"));
+    }
+
     /// <summary>El texto de una etiqueta del contenedor como valor JSON del arreglo de <see cref="FormatoDelStack"/>.</summary>
     /// <param name="clave">La etiqueta.</param>
     /// <returns>El tramo de plantilla, con la coma que lo separa del anterior.</returns>
@@ -315,11 +469,13 @@ public sealed class ControlDeDocker
         + Etiqueta("org.opencontainers.image.version")
         + Etiqueta("org.opencontainers.image.revision")
         + ",[{{range $red, $conf := .NetworkSettings.Networks}}{{json $red}},{{end}}null]"
-        + ",{{json .NetworkSettings.Ports}}]";
+        + ",{{json .NetworkSettings.Ports}}"
+        + Etiqueta("com.docker.compose.oneoff")
+        + "]";
 
-    /// <summary>Los servicios del stack desde la salida de <see cref="FormatoDelStack"/>.</summary>
+    /// <summary>Los servicios del stack desde la salida de <see cref="FormatoDelStack"/>; los contenedores creados con <c>docker compose run</c> no son servicios y quedan afuera.</summary>
     /// <param name="proyecto">El proyecto al que pertenecen todos.</param>
-    /// <param name="salida">Una línea por contenedor; las que no son un arreglo de 21 valores se descartan.</param>
+    /// <param name="salida">Una línea por contenedor; las que no son un arreglo de 22 valores se descartan.</param>
     /// <returns>Los servicios ordenados por nombre.</returns>
     internal static IReadOnlyList<ServicioDelStack> LeerServicios(string proyecto, string salida)
     {
@@ -327,7 +483,7 @@ public sealed class ControlDeDocker
 
         foreach (var linea in salida.ReplaceLineEndings("\n").Split('\n'))
         {
-            if (LeerServicio(proyecto, linea.Trim()) is { } servicio)
+            if (LeerServicio(proyecto, linea.Trim()) is { } servicio && !servicio.Contenedor.ComposeOneOff)
             {
                 servicios.Add(servicio);
             }
@@ -338,10 +494,16 @@ public sealed class ControlDeDocker
             .ToList();
     }
 
+    /// <summary>Si el valor de la etiqueta <c>com.docker.compose.oneoff</c> marca un contenedor creado con <c>docker compose run</c>.</summary>
+    /// <param name="valor">El valor de la etiqueta, que compose escribe como <c>True</c> o <c>False</c>.</param>
+    /// <returns>True si el valor es «true», sin distinguir mayúsculas.</returns>
+    private static bool EsOneOff(string? valor) =>
+        string.Equals(valor, "true", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Un servicio desde una línea de <see cref="FormatoDelStack"/>.</summary>
     /// <param name="proyecto">El proyecto al que pertenece.</param>
     /// <param name="linea">El arreglo JSON de la línea.</param>
-    /// <returns>El servicio, o null si la línea no es un arreglo de 21 valores con id.</returns>
+    /// <returns>El servicio, o null si la línea no es un arreglo de 22 valores con id.</returns>
     private static ServicioDelStack? LeerServicio(string proyecto, string linea)
     {
         if (!linea.StartsWith('['))
@@ -354,7 +516,7 @@ public sealed class ControlDeDocker
             using var doc = JsonDocument.Parse(linea);
             var v = doc.RootElement;
 
-            if (v.ValueKind != JsonValueKind.Array || v.GetArrayLength() != 21
+            if (v.ValueKind != JsonValueKind.Array || v.GetArrayLength() != 22
                 || Texto(v[0]) is not { } id)
             {
                 return null;
@@ -376,7 +538,8 @@ public sealed class ControlDeDocker
                 Texto(v[11]),
                 Texto(v[12]),
                 Texto(v[13]),
-                PuertosDeInspect(v[20]));
+                PuertosDeInspect(v[20]),
+                EsOneOff(Texto(v[21])));
 
             return new ServicioDelStack(
                 contenedor,
@@ -519,13 +682,25 @@ public sealed class ControlDeDocker
             ? ComandosDeCompose.Prefijo(destino)
             : "docker compose -p " + ShellPosix.EntreComillas(destino.Proyecto);
 
+    /// <summary>Tiempo límite de leer un registro: con miles de líneas y un filtro, diez segundos no alcanzan.</summary>
+    private const int TiempoLimiteDeRegistroSegundos = 60;
+
     /// <summary>Las últimas líneas del registro de todos los servicios del stack.</summary>
     /// <param name="destino">El proyecto.</param>
     /// <param name="lineas">Cuántas líneas por servicio.</param>
     /// <param name="ct">Cancela la lectura.</param>
     /// <returns>El registro con el servicio al comienzo de cada línea, o el error.</returns>
+    public Task<InventoryResult<string>> LeerRegistroDelStackAsync(
+        DestinoDeCompose destino, int lineas, CancellationToken ct = default) =>
+        LeerRegistroDelStackAsync(destino, new OpcionesDeRegistro(lineas), ct);
+
+    /// <summary>El registro del stack, acotado por cantidad de líneas, ventana de tiempo, marcas de hora, texto y servicio.</summary>
+    /// <param name="destino">El proyecto.</param>
+    /// <param name="opciones">Cómo se acota; con un servicio lee sólo ese.</param>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>El registro con el servicio al comienzo de cada línea, o el error.</returns>
     public async Task<InventoryResult<string>> LeerRegistroDelStackAsync(
-        DestinoDeCompose destino, int lineas, CancellationToken ct = default)
+        DestinoDeCompose destino, OpcionesDeRegistro opciones, CancellationToken ct = default)
     {
         if (!EsNombreValido(destino.Proyecto))
         {
@@ -533,29 +708,85 @@ public sealed class ControlDeDocker
                 $"«{destino.Proyecto}» no parece un nombre de proyecto compose.");
         }
 
+        if (ComandosDeRegistro.Validar(opciones) is { } problema)
+        {
+            return InventoryResult<string>.Fail(problema);
+        }
+
         var (ok, salida, error) = await _runner
-            .RunWithSudoAsync($"{ComposeDelStack(destino)} logs --tail {lineas} 2>&1", _timeout, ct)
+            .RunWithSudoAsync(
+                ComandosDeRegistro.DeStack(ComposeDelStack(destino), opciones, seguir: false),
+                Math.Max(_timeout, TiempoLimiteDeRegistroSegundos),
+                ct)
             .ConfigureAwait(false);
+
+        return ResultadoDelRegistro(ok, salida, error, "compose no devolvió el registro.");
+    }
+
+    /// <summary>El registro de un contenedor, acotado por cantidad de líneas, ventana de tiempo, marcas de hora y texto.</summary>
+    /// <param name="contenedor">El nombre del contenedor.</param>
+    /// <param name="opciones">Cómo se acota.</param>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>El registro, o el error.</returns>
+    public async Task<InventoryResult<string>> LeerRegistroDeContenedorAsync(
+        string contenedor, OpcionesDeRegistro opciones, CancellationToken ct = default)
+    {
+        if (!EsNombreValido(contenedor))
+        {
+            return InventoryResult<string>.Fail($"«{contenedor}» no parece un nombre de contenedor.");
+        }
+
+        if (ComandosDeRegistro.Validar(opciones) is { } problema)
+        {
+            return InventoryResult<string>.Fail(problema);
+        }
+
+        var (ok, salida, error) = await _runner
+            .RunWithSudoAsync(
+                ComandosDeRegistro.DeContenedor(contenedor, opciones, seguir: false),
+                Math.Max(_timeout, TiempoLimiteDeRegistroSegundos),
+                ct)
+            .ConfigureAwait(false);
+
+        return ResultadoDelRegistro(ok, salida, error, "Docker no devolvió el registro.");
+    }
+
+    /// <summary>Traduce lo que devolvió una lectura de registro: el registro mismo, el rechazo de permiso dicho como tal, o el error.</summary>
+    /// <param name="ok">Si el comando terminó bien.</param>
+    /// <param name="salida">La salida, que trae el registro.</param>
+    /// <param name="error">La salida de error.</param>
+    /// <param name="sinRegistro">Qué decir si no hubo ni registro ni error.</param>
+    /// <returns>El resultado de la lectura.</returns>
+    private static InventoryResult<string> ResultadoDelRegistro(
+        bool ok, string salida, string error, string sinRegistro)
+    {
+        if (!ok && ComandosDeRegistro.EsSoloElRechazo(salida))
+        {
+            return InventoryResult<string>.Fail(
+                $"{ComandosDeRegistro.DockerNecesitaSudo} y sudo pide contraseña: no se pudo leer el registro.");
+        }
 
         return ok || salida.Length > 0
             ? InventoryResult<string>.Ok(salida)
             : InventoryResult<string>.Fail(
-                string.IsNullOrWhiteSpace(error) ? "compose no devolvió el registro." : error.Trim());
+                string.IsNullOrWhiteSpace(error) ? sinRegistro : error.Trim());
     }
 
-    /// <summary>Cada línea nueva del registro de los servicios del stack llega a <paramref name="onLinea"/>.</summary>
+    /// <summary>Cada línea nueva del registro de los servicios del stack llega a <paramref name="onLinea"/>, empezando por las últimas que ya había, en un solo canal y sin hueco entre unas y otras.</summary>
     /// <param name="destino">El proyecto.</param>
     /// <param name="onLinea">Recibe cada línea, desde otro hilo.</param>
-    /// <param name="onCerrado">Recibe el motivo cuando el canal se corta.</param>
+    /// <param name="onCerrado">Recibe el motivo cuando el canal se corta; si Docker exige sudo con contraseña, lo dice.</param>
     /// <param name="ct">Cancela la apertura.</param>
+    /// <param name="opciones">Cuántas líneas, desde cuándo, con hora, con qué texto y de qué servicio; null para las últimas 200 de todos.</param>
     /// <returns>Desecharlo es lo único que cierra la conexión SSH; sin eso <c>logs -f</c> sigue corriendo allá.</returns>
     /// <exception cref="InvalidOperationException">El servidor no tiene canal de registro en vivo.</exception>
-    /// <exception cref="ArgumentException">El nombre del proyecto no es válido.</exception>
+    /// <exception cref="ArgumentException">El nombre del proyecto o las opciones no son válidos.</exception>
     public async Task<IAsyncDisposable> SeguirRegistroDelStackAsync(
         DestinoDeCompose destino,
         Action<string> onLinea,
         Action<string?> onCerrado,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        OpcionesDeRegistro? opciones = null)
     {
         if (_streamer is null)
         {
@@ -569,14 +800,41 @@ public sealed class ControlDeDocker
                 $"«{destino.Proyecto}» no parece un nombre de proyecto compose.", nameof(destino));
         }
 
+        var comando = ComandosDeRegistro.DeStack(
+            ComposeDelStack(destino), opciones ?? new OpcionesDeRegistro(), seguir: true);
+
         _logger?.PlatformActionPerformed(_conexion, "docker compose logs -f");
 
+        var permiso = new RechazoDelSeguimiento();
+
         return await _streamer.SeguirAsync(
-                $"{ComposeDelStack(destino)} logs -f --tail 0 2>&1", onLinea, onCerrado, ct)
+                comando, permiso.Filtrar(onLinea), permiso.Cerrar(onCerrado), ct)
             .ConfigureAwait(false);
     }
 
-    // docker stats --no-stream va último: es el que tarda, y así lo demás ya está leído si corta el tiempo límite.
+    /// <summary>El resumen del contenedor como un arreglo JSON de una línea: cada campo, y el comando con la ruta y los argumentos por separado, es un valor propio.</summary>
+    internal const string FormatoDelResumen =
+        "[{{json .Name}},{{json .Config.Image}},{{json .State.Status}},{{json .RestartCount}}"
+        + ",{{json .State.StartedAt}},{{json .HostConfig.RestartPolicy.Name}},{{json .Config.WorkingDir}}"
+        + ",{{json .Path}},{{json .Args}},{{json .Id}},{{json .Image}},{{json .Created}}]";
+
+    /// <summary>Cómo terminó el contenedor: código de salida, falta de memoria, hora de fin y error del estado.</summary>
+    internal const string FormatoDeLaTerminacion =
+        "[{{json .State.ExitCode}},{{json .State.OOMKilled}},{{json .State.FinishedAt}},{{json .State.Error}}]";
+
+    /// <summary>Los límites de memoria en bytes y de CPU en milmillonésimas de núcleo; cero es sin límite.</summary>
+    internal const string FormatoDeLosLimites =
+        "[{{json .HostConfig.Memory}},{{json .HostConfig.NanoCpus}}]";
+
+    /// <summary>Una línea por chequeo de salud, del más viejo al más nuevo: racha de fallos, código y los primeros 300 caracteres de la salida; sin chequeo de salud no imprime nada.</summary>
+    internal const string FormatoDelChequeo =
+        "{{with index .State \"Health\"}}{{$racha := .FailingStreak}}{{range .Log}}{{\"\\n\"}}"
+        + "[{{json $racha}},{{json .ExitCode}},{{json (printf \"%.300s\" .Output)}}]{{end}}{{end}}";
+
+    /// <summary>Lee el detalle de un contenedor en una sola ida y vuelta, con <c>docker stats</c> al final porque es lo que tarda y así lo demás ya está leído si corta el tiempo límite.</summary>
+    /// <param name="contenedor">El nombre del contenedor.</param>
+    /// <param name="ct">Cancela la lectura.</param>
+    /// <returns>El detalle, o el error si Docker no contestó.</returns>
     public async Task<InventoryResult<DetalleDeContenedor>> GetDetalleAsync(
         string contenedor, CancellationToken ct = default)
     {
@@ -589,19 +847,25 @@ public sealed class ControlDeDocker
         var guion = string.Join('\n', [
             $"echo '{Marca.Resumen}'",
             // Las variables de entorno no se piden: ahí viven las contraseñas de base y las claves de API.
-            "docker inspect --format "
-            + "'{{.Name}}|{{.Config.Image}}|{{.State.Status}}"
-            + "|{{.RestartCount}}|{{.State.StartedAt}}|{{.HostConfig.RestartPolicy.Name}}"
-            + "|{{.Config.WorkingDir}}|{{.Path}} {{range .Args}}{{.}} {{end}}"
-            + "|{{.Id}}|{{.Image}}|{{.Created}}' "
-            + contenedor,
+            "docker inspect --format " + ShellPosix.EntreComillas(FormatoDelResumen) + " " + contenedor,
             $"echo '{Marca.Salud}'",
             "docker inspect --format '{{.State.Health.Status}}' " + contenedor + " 2>/dev/null",
+            $"echo '{Marca.Chequeo}'",
+            "docker inspect --format " + ShellPosix.EntreComillas(FormatoDelChequeo)
+            + " " + contenedor + " 2>/dev/null | tail -n 1",
+            $"echo '{Marca.Terminacion}'",
+            "docker inspect --format " + ShellPosix.EntreComillas(FormatoDeLaTerminacion)
+            + " " + contenedor + " 2>/dev/null",
+            $"echo '{Marca.Limites}'",
+            "docker inspect --format " + ShellPosix.EntreComillas(FormatoDeLosLimites)
+            + " " + contenedor + " 2>/dev/null",
             $"echo '{Marca.Compose}'",
             "docker inspect --format "
             + "'{{index .Config.Labels \"com.docker.compose.project\"}}"
             + "|{{index .Config.Labels \"com.docker.compose.service\"}}' "
             + contenedor + " 2>/dev/null",
+            $"echo '{Marca.Etiquetas}'",
+            "docker inspect --format '{{json .Config.Labels}}' " + contenedor + " 2>/dev/null",
             $"echo '{Marca.Redes}'",
             "docker inspect --format "
             + "'{{range $red, $conf := .NetworkSettings.Networks}}{{$red}}"
@@ -652,6 +916,14 @@ public sealed class ControlDeDocker
 
         public const string Salud = "cmc:salud";
 
+        public const string Chequeo = "cmc:chequeo";
+
+        public const string Terminacion = "cmc:terminacion";
+
+        public const string Limites = "cmc:limites";
+
         public const string Compose = "cmc:compose";
+
+        public const string Etiquetas = "cmc:etiquetas";
     }
 }

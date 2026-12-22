@@ -22,7 +22,10 @@ public partial class ClaveMaestraWindow : Window
 {
     private readonly ModoDeClaveMaestra _modo;
 
-    public ClaveMaestraWindow(ModoDeClaveMaestra modo)
+    /// <summary>Crea la ventana que pide la clave maestra en el modo indicado.</summary>
+    /// <param name="modo">Si se crea, se pide para desbloquear o se cambia.</param>
+    /// <param name="rechazo">Por qué se vuelve a pedir tras una clave incorrecta, o null la primera vez.</param>
+    public ClaveMaestraWindow(ModoDeClaveMaestra modo, string? rechazo = null)
     {
         _modo = modo;
 
@@ -65,6 +68,9 @@ public partial class ClaveMaestraWindow : Window
         {
             _bloqueActual.Visibility = Visibility.Visible;
             _rotuloClave.Text = "Clave maestra nueva";
+            _botonCancelar.IsCancel = false;
+            _botonCerrar.Visibility = Visibility.Visible;
+            _botonCerrar.IsCancel = true;
         }
 
         if (creando)
@@ -72,8 +78,25 @@ public partial class ClaveMaestraWindow : Window
             MostrarRequisitos();
         }
 
-        Loaded += (_, _) => _clave.Focus();
+        if (rechazo is { Length: > 0 })
+        {
+            _error.Text = rechazo;
+            _error.Visibility = Visibility.Visible;
+        }
+
+        var inicial = rechazo is not null && modo == ModoDeClaveMaestra.Cambiar ? _actual : _clave;
+
+        Loaded += (_, _) => inicial.Focus();
     }
+
+    /// <summary>El texto con el que se vuelve a pedir la clave cuando la que se escribió no abrió nada.</summary>
+    /// <param name="modo">El modo en el que se pidió la clave.</param>
+    /// <returns>El motivo del rechazo, para mostrarlo dentro de la ventana.</returns>
+    public static string MotivoDeClaveIncorrecta(ModoDeClaveMaestra modo) => modo switch
+    {
+        ModoDeClaveMaestra.Cambiar => "La clave maestra actual no es correcta. Probá de nuevo.",
+        _ => "La clave maestra no es correcta. Probá de nuevo.",
+    };
 
     /// <summary>Lo que el usuario tipeó. El llamador la pisa con ceros cuando termina de usarla.</summary>
     public char[]? Clave { get; private set; }
@@ -208,4 +231,9 @@ public partial class ClaveMaestraWindow : Window
 
         DialogResult = false;
     }
+
+    /// <summary>Cierra la ventana sin cambiar ni quitar la clave maestra.</summary>
+    /// <param name="sender">El botón de cancelar.</param>
+    /// <param name="e">Datos del clic, que acá no se usan.</param>
+    private void AlCerrar(object sender, RoutedEventArgs e) => DialogResult = false;
 }

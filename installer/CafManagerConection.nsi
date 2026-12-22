@@ -122,6 +122,69 @@ FunctionEnd
 !insertmacro CerrarSiEstaAbierto ""
 !insertmacro CerrarSiEstaAbierto "un."
 
+!macro EsCarpetaDelProducto un
+Function ${un}EsCarpetaDelProducto
+  Exch $0
+  Push $1
+
+  StrCpy $1 "$0" 1 -1
+
+  ${If} $1 == "\"
+    StrCpy $0 "$0" -1
+  ${EndIf}
+
+  StrLen $1 "\${NOMBRE}"
+  StrCpy $0 "$0" "" -$1
+
+  ${If} $0 == "\${NOMBRE}"
+    StrCpy $0 "1"
+  ${Else}
+    StrCpy $0 "0"
+  ${EndIf}
+
+  Pop $1
+  Exch $0
+FunctionEnd
+!macroend
+
+!macro QuitarArchivosDelProducto un
+Function ${un}QuitarArchivosDelProducto
+  Exch $0
+
+  Delete "$0\Desinstalar.exe"
+  Delete "$0\cmc.exe"
+  Delete "$0\cmc.dll"
+  Delete "$0\cmc.deps.json"
+  Delete "$0\cmc.runtimeconfig.json"
+  Delete "$0\${NOMBRE}.*.dll"
+  RMDir "$0"
+
+  Pop $0
+FunctionEnd
+!macroend
+
+!insertmacro EsCarpetaDelProducto ""
+!insertmacro EsCarpetaDelProducto "un."
+!insertmacro QuitarArchivosDelProducto ""
+!insertmacro QuitarArchivosDelProducto "un."
+
+Function AsegurarCarpetaDelProducto
+  Push "$INSTDIR"
+  Call EsCarpetaDelProducto
+  Pop $0
+
+  ${If} $0 == "0"
+    StrCpy $0 "$INSTDIR" 1 -1
+
+    ${If} $0 == "\"
+      StrCpy $INSTDIR "$INSTDIR" -1
+    ${EndIf}
+
+    StrCpy $INSTDIR "$INSTDIR\${NOMBRE}"
+    DetailPrint "La carpeta elegida no es dedicada: se instala en $INSTDIR"
+  ${EndIf}
+FunctionEnd
+
 !ifdef REQUIERE_RUNTIME
 
 Var TieneRuntime
@@ -191,14 +254,26 @@ Function QuitarInstalacionAnterior
   ${EndIf}
 
   DetailPrint "Quitando la version anterior..."
-  ExecWait '"$0\Desinstalar.exe" /S _?=$0'
 
-  Delete "$0\Desinstalar.exe"
-  RMDir "$0"
+  Push "$0"
+  Call EsCarpetaDelProducto
+  Pop $1
+
+  ${If} $1 == "1"
+    ExecWait '"$0\Desinstalar.exe" /S _?=$0'
+
+    Delete "$0\Desinstalar.exe"
+    RMDir "$0"
+  ${Else}
+    Push "$0"
+    Call QuitarArchivosDelProducto
+  ${EndIf}
 FunctionEnd
 
 Section "Aplicación" SeccionPrincipal
   SectionIn RO
+
+  Call AsegurarCarpetaDelProducto
 
   ; Se comprueba aca y no en .onInit porque aca $INSTDIR ya es la carpeta que el usuario eligio.
   Call CerrarSiEstaAbierto
@@ -290,7 +365,17 @@ Section "Uninstall"
   Call un.CerrarSiEstaAbierto
 
   Delete "$INSTDIR\Desinstalar.exe"
-  RMDir /r "$INSTDIR"
+
+  Push "$INSTDIR"
+  Call un.EsCarpetaDelProducto
+  Pop $0
+
+  ${If} $0 == "1"
+    RMDir /r "$INSTDIR"
+  ${Else}
+    Push "$INSTDIR"
+    Call un.QuitarArchivosDelProducto
+  ${EndIf}
 
   ; Los dos nombres: el visible de ahora y el de las versiones anteriores, para no dejar un
   ; acceso directo huerfano apuntando a un ejecutable que ya no esta.

@@ -32,6 +32,32 @@ public sealed class ResumenDeListadoTests
     }
 
     [Fact]
+    public void La_conexion_perdida_se_dice_y_no_se_confunde_con_una_carpeta_vacia()
+    {
+        var texto = ResumenDeListado.ConexionPerdida("/srv/datos");
+
+        Assert.Contains("se perdió la conexión", texto, StringComparison.Ordinal);
+        Assert.Contains("Reconectar", texto, StringComparison.Ordinal);
+        Assert.DoesNotContain("0 carpeta(s)", texto, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void La_bajada_sin_omitidas_no_las_menciona()
+    {
+        Assert.Equal(
+            "12 archivo(s) guardados en D:\\bajadas",
+            ResumenDeListado.DeBajada(12, "D:\\bajadas", 0));
+    }
+
+    [Fact]
+    public void La_bajada_con_omitidas_dice_cuantas()
+    {
+        Assert.Equal(
+            "10 archivo(s) guardados en D:\\bajadas, 2 entrada(s) omitida(s) por tener un nombre que Windows no admite",
+            ResumenDeListado.DeBajada(10, "D:\\bajadas", 2));
+    }
+
+    [Fact]
     public void El_destino_de_la_subida_se_anuncia_con_la_carpeta_y_el_servidor()
     {
         Assert.Equal(

@@ -48,10 +48,12 @@
                               SelectionChanged="AlElegirBitacora">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Cuándo" Binding="{Binding Cuando}"
+                                                SortMemberPath="Inicio"
                                                 Width="Auto" />
                             <DataGridTextColumn Header="Conexión" Binding="{Binding Conexion}"
                                                 Width="*" />
                             <DataGridTextColumn Header="Tamaño" Binding="{Binding Tamano}"
+                                                SortMemberPath="Bytes"
                                                 Width="Auto" />
                         </DataGrid.Columns>
                     </DataGrid>

@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Windows;
 using System.Windows.Controls;
 using CafManagerConection.App.Bootstrap;
+using CafManagerConection.App.Services;
 using CafManagerConection.App.Views;
 using CafManagerConection.Domain.Connections;
 using CafManagerConection.Ssh;
@@ -34,16 +35,19 @@ public partial class TunnelsPanel : UserControl
 
         InitializeComponent();
 
-        _host.StatusChanged += (_, _) => Dispatcher.Invoke(() => _ = RefrescarAsync());
+        _host.StatusChanged += (_, _) => Dispatcher.BeginInvoke(() => _ = RefrescarAsync());
     }
 
+    /// <summary>Vuelve a leer los túneles de la conexión y su estado, conservando elegida la fila que ya lo estaba.</summary>
     public async Task RefrescarAsync()
     {
         var definidos = await _root.Tunnels
             .GetForConnectionAsync(_conexionId)
             .ConfigureAwait(true);
 
-        _lista.ItemsSource = definidos
+        var elegido = (_lista.SelectedItem as Fila)?.Tunel.Id;
+
+        var filas = definidos
             .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
             .Select(t =>
             {
@@ -53,15 +57,19 @@ public partial class TunnelsPanel : UserControl
                     t.Name,
                     t.LocalPort.ToString(),
                     $"{t.RemoteHost}:{t.RemotePort}",
-                    estado.IsActive
-                        ? "activo"
-                        : estado.FailureMessage ?? "detenido",
+                    estado.FailureMessage
+                        ?? (estado.IsActive ? "activo" : "detenido"),
                     t,
                     // Definido y apagado no es una falla: va tenue, no en rojo.
                     estado.IsActive ? IconosDeLaInterfaz.TunelActivo : IconosDeLaInterfaz.TunelCaido,
                     estado.IsActive);
             })
             .ToList();
+
+        _lista.ItemsSource = filas;
+        _lista.SelectedItem = filas.FirstOrDefault(f => f.Tunel.Id == elegido);
+
+        ActualizarAcciones();
 
         var activos = definidos.Count(t => _host.IsActive(t.Id));
 
@@ -70,8 +78,28 @@ public partial class TunnelsPanel : UserControl
             : $"{activos} de {definidos.Count} túnel(es) activo(s)";
     }
 
-    private void AlElegir(object sender, SelectionChangedEventArgs e) =>
-        _quitar.IsEnabled = _lista.SelectedItem is Fila;
+    /// <summary>Recalcula qué acciones admite el túnel elegido cuando cambia la selección.</summary>
+    /// <param name="sender">La lista de túneles.</param>
+    /// <param name="e">Datos del cambio, que acá no se usan.</param>
+    private void AlElegir(object sender, SelectionChangedEventArgs e) => ActualizarAcciones();
+
+    /// <summary>Habilita Levantar sólo con un túnel detenido elegido, Bajar sólo con uno activo y Quitar con cualquiera.</summary>
+    private void ActualizarAcciones()
+    {
+        var fila = _lista.SelectedItem as Fila;
+        var acciones = AccionesPara(fila is not null, fila is not null && _host.IsActive(fila.Tunel.Id));
+
+        _levantar.IsEnabled = acciones.Levantar;
+        _bajar.IsEnabled = acciones.Bajar;
+        _quitar.IsEnabled = acciones.Quitar;
+    }
+
+    /// <summary>Decide qué acciones admite la fila elegida: Levantar sólo si está detenida, Bajar sólo si está activa y Quitar si hay una elegida.</summary>
+    /// <param name="hayElegido">Si hay una fila elegida.</param>
+    /// <param name="activo">Si el túnel de esa fila tiene el reenvío en marcha.</param>
+    /// <returns>Qué botones quedan habilitados.</returns>
+    public static (bool Levantar, bool Bajar, bool Quitar) AccionesPara(bool hayElegido, bool activo) =>
+        (hayElegido && !activo, hayElegido && activo, hayElegido);
 
     private async void AlLevantar(object sender, RoutedEventArgs e)
     {
@@ -117,6 +145,9 @@ public partial class TunnelsPanel : UserControl
         }
     }
 
+    /// <summary>Abre el editor de túneles de la conexión, con el anfitrión de esta sesión para poder bajar lo que se quite.</summary>
+    /// <param name="sender">El botón de editar.</param>
+    /// <param name="e">Datos del clic, que acá no se usan.</param>
     private async void AlEditar(object sender, RoutedEventArgs e)
     {
         try
@@ -126,7 +157,8 @@ public partial class TunnelsPanel : UserControl
                 return;
             }
 
-            new TunnelEditorWindow(_root, _conexionId) { Owner = ventana }.ShowDialog();
+            new TunnelEditorWindow(_root, _conexionId, anfitriones: [_host]) { Owner = ventana }
+                .ShowDialog();
 
             await RefrescarAsync().ConfigureAwait(true);
         }
@@ -136,6 +168,9 @@ public partial class TunnelsPanel : UserControl
         }
     }
 
+    /// <summary>Quita el túnel elegido tras confirmarlo, bajando su reenvío si está activo.</summary>
+    /// <param name="sender">El botón de quitar.</param>
+    /// <param name="e">Datos del clic, que acá no se usan.</param>
     private async void AlQuitar(object sender, RoutedEventArgs e)
     {
         try
@@ -146,27 +181,14 @@ public partial class TunnelsPanel : UserControl
                 return;
             }
 
-            var tunel = fila.Tunel;
-            var activo = _host.IsActive(tunel.Id);
+            var quitado = await ReenvioDelTunel.QuitarAsync(
+                    ventana, fila.Tunel, [_host], id => _root.Tunnels.DeleteAsync(id))
+                .ConfigureAwait(true);
 
-            var mensaje = activo
-                ? $"Se va a borrar el túnel «{tunel.Name}».\n\n"
-                  + $"Está activo: primero se lo baja y se libera el puerto local {tunel.LocalPort}."
-                : $"Se va a borrar el túnel «{tunel.Name}». No está activo.";
-
-            if (!MessageWindow.Confirmar(
-                ventana, "Borrar el túnel", mensaje, "Borrar", destructivo: true))
+            if (quitado)
             {
-                return;
+                await RefrescarAsync().ConfigureAwait(true);
             }
-
-            if (activo)
-            {
-                _host.Stop(tunel);
-            }
-
-            await _root.Tunnels.DeleteAsync(tunel.Id).ConfigureAwait(true);
-            await RefrescarAsync().ConfigureAwait(true);
         }
         catch (Exception ex)
         {

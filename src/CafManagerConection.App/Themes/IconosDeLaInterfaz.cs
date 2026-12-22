@@ -30,6 +30,7 @@ public static class IconosDeLaInterfaz
     public const string Restablecer = "arrow-back-up";
     public const string Reconectar = "reload";
     public const string Elevar = "user-shield";
+    public const string ContrasenaDeSudo = "key";
     public const string Paleta = "command";
     public const string Iniciar = "player-play";
     public const string Detener = "player-stop";

@@ -31,11 +31,16 @@ public sealed class AperturaDelVault
         };
     }
 
+    /// <summary>Pide la clave maestra hasta tres veces, avisando dentro de la ventana cuando la anterior no abrió nada.</summary>
+    /// <param name="ct">Cancela la apertura.</param>
+    /// <returns>Qué contarle al usuario, o null si el almacén quedó abierto.</returns>
     private async Task<string?> PedirLaClaveAsync(CancellationToken ct)
     {
+        string? rechazo = null;
+
         for (var vuelta = 0; vuelta < 3; vuelta++)
         {
-            var ventana = new ClaveMaestraWindow(ModoDeClaveMaestra.Desbloquear)
+            var ventana = new ClaveMaestraWindow(ModoDeClaveMaestra.Desbloquear, rechazo)
             {
                 Owner = _dueno(),
             };
@@ -62,6 +67,8 @@ public sealed class AperturaDelVault
                 {
                     return null;
                 }
+
+                rechazo = ClaveMaestraWindow.MotivoDeClaveIncorrecta(ModoDeClaveMaestra.Desbloquear);
             }
             catch (VaultDanadoException ex)
             {

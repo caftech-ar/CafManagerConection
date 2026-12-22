@@ -41,6 +41,9 @@ public sealed class SshSession : IAsyncDisposable
 {
     private const int IntentosMaximosDeContraseña = 3;
 
+    /// <summary>El aviso que acompaña al pedido de contraseña cuando la anterior fue rechazada.</summary>
+    internal const string AvisoDeContraseñaIncorrecta = "Contraseña incorrecta.";
+
     private readonly SshSessionRequest _request;
     private readonly IHostKeyVerifier _verifier;
     private readonly IAppLogger? _logger;
@@ -60,8 +63,14 @@ public sealed class SshSession : IAsyncDisposable
 
     private string? _contraseñaInteractiva;
 
+    private int _intentosDeContraseña;
+
     private long _recibidos;
     private long _enviados;
+
+    private readonly object _tamañoLock = new();
+    private (int Columnas, int Filas)? _ultimoTamañoPedido;
+    private (int Columnas, int Filas) _tamañoDelCanal;
 
     private SondaDeSudo? _sonda;
     private Task<ResultadoDeSondeo?>? _sondeo;
@@ -205,6 +214,13 @@ public sealed class SshSession : IAsyncDisposable
                 4096);
             _logger?.WorkCompleted(_request.ConnectionId, RemoteWork.ShellChannel, reloj.Elapsed);
 
+            lock (_tamañoLock)
+            {
+                _tamañoDelCanal = (_request.InitialColumns, _request.InitialRows);
+            }
+
+            ReenviarTamañoPendiente();
+
             _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _reader = Task.Run(() => ReadLoopAsync(_cts.Token), CancellationToken.None);
 
@@ -215,7 +231,9 @@ public sealed class SshSession : IAsyncDisposable
                 reloj.Elapsed,
                 $"sesión lista · saludo {saludo.TotalMilliseconds:0} ms");
 
+            _intentosDeContraseña = 0;
             SetState(SessionState.Connected);
+            ReenviarTamañoPendiente();
 
             ArrancarSondeoDeSudo();
         }
@@ -267,6 +285,9 @@ public sealed class SshSession : IAsyncDisposable
                     ? "contraseña escrita en la consola"
                     : "contraseña pedida en la consola";
 
+    /// <summary>Libera el cliente que falló, pide la contraseña del intento siguiente y vuelve a conectar con ella.</summary>
+    /// <param name="credential">La credencial de la conexión.</param>
+    /// <param name="ct">Cancela el pedido y la conexión.</param>
     private async Task ReintentarConContraseñaAsync(
         StoredCredential? credential, CancellationToken ct)
     {
@@ -280,23 +301,67 @@ public sealed class SshSession : IAsyncDisposable
 
         _client = null;
 
+        if (!await PedirContraseñaDeReintentoAsync(credential, ct).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        await ConnectAsync(credential, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Pide la contraseña del intento siguiente de un servidor que sólo ofrece autenticación por contraseña.</summary>
+    /// <param name="credential">La credencial de la conexión, de la que sale el usuario si el pedido no lo trae.</param>
+    /// <param name="ct">Cancela el pedido.</param>
+    /// <returns><c>true</c> si se escribió una contraseña y hay que volver a conectar; <c>false</c> si el usuario canceló o se agotaron los intentos, con el estado de la sesión ya resuelto.</returns>
+    internal async Task<bool> PedirContraseñaDeReintentoAsync(
+        StoredCredential? credential, CancellationToken ct)
+    {
+        if (_intentosDeContraseña >= IntentosMaximosDeContraseña)
+        {
+            FallarPorContraseñasAgotadas();
+            return false;
+        }
+
         var usuario = string.IsNullOrWhiteSpace(_request.UserName)
             ? credential?.UserName ?? string.Empty
             : _request.UserName;
 
+        var errorPrevio = _intentosDeContraseña == 0 ? null : AvisoDeContraseñaIncorrecta;
+
         var contraseña = await _interactivePasswordPrompt!
-            .PedirAsync(usuario, _request.Host, 1, null, ct)
+            .PedirAsync(usuario, _request.Host, _intentosDeContraseña + 1, errorPrevio, ct)
             .ConfigureAwait(false);
 
         if (contraseña is null)
         {
             SetState(SessionState.Disconnected);
-            return;
+            return false;
         }
 
+        _intentosDeContraseña++;
         _contraseñaInteractiva = contraseña;
 
-        await ConnectAsync(credential, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>Termina la sesión en error por contraseñas agotadas y deja la cuenta de intentos en cero.</summary>
+    private void FallarPorContraseñasAgotadas()
+    {
+        var agotadas = new TooManyPasswordAttemptsException(IntentosMaximosDeContraseña);
+        var fallo = Map(agotadas);
+
+        Anotar(
+            TipoDeTraza.Cierre,
+            $"ssh {_request.UserName}@{_request.Host}:{_request.Port}",
+            -1,
+            TimeSpan.Zero,
+            fallo.UserMessage,
+            agotadas.Message);
+
+        _intentosDeContraseña = 0;
+        _contraseñaInteractiva = null;
+
+        Fail(fallo);
     }
 
     private static bool EsCancelacionDePedidoDeContraseña(Exception ex) =>
@@ -388,8 +453,33 @@ public sealed class SshSession : IAsyncDisposable
     {
         var client = new SftpClient(BuildConnectionInfo(credential));
         client.HostKeyReceived += OnHostKeyReceived;
+        FijarKeepAlive(client, _request.KeepAliveSeconds);
 
         return client;
+    }
+
+    /// <summary>Fija el intervalo de keep-alive de un cliente; con cero segundos lo deja desactivado.</summary>
+    /// <param name="cliente">El cliente SSH o SFTP.</param>
+    /// <param name="segundos">El intervalo de la conexión, en segundos.</param>
+    internal static void FijarKeepAlive(BaseClient cliente, int segundos)
+    {
+        if (segundos > 0)
+        {
+            cliente.KeepAliveInterval = TimeSpan.FromSeconds(segundos);
+        }
+    }
+
+    /// <summary>Libera un cliente, caído o no, sin lanzar.</summary>
+    /// <param name="cliente">El cliente a liberar; <c>null</c> no hace nada.</param>
+    internal static void Liberar(BaseClient? cliente)
+    {
+        try
+        {
+            cliente?.Dispose();
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private ConnectionInfo BuildConnectionInfo(StoredCredential? credential)
@@ -516,7 +606,7 @@ public sealed class SshSession : IAsyncDisposable
                 _preguntoPorTeclado = true;
                 _contraseñaInteractiva = respuesta;
 
-                errorPrevio = "Contraseña incorrecta.";
+                errorPrevio = AvisoDeContraseñaIncorrecta;
             }
         };
 
@@ -629,19 +719,60 @@ public sealed class SshSession : IAsyncDisposable
         }
     }
 
+    /// <summary>Recuerda el tamaño de la ventana y, si la sesión ya está conectada, se lo avisa al servidor; si todavía no lo está, se le avisa al abrir el canal.</summary>
+    /// <param name="columns">Columnas de la ventana.</param>
+    /// <param name="rows">Filas de la ventana.</param>
     public void Resize(int columns, int rows)
     {
-        if (_shell is not { } shell || State != SessionState.Connected)
+        lock (_tamañoLock)
         {
-            return;
+            _ultimoTamañoPedido = (columns, rows);
         }
 
-        try
+        if (State == SessionState.Connected)
         {
-            shell.ChangeWindowSize((uint)columns, (uint)rows, 0, 0);
+            ReenviarTamañoPendiente();
         }
-        catch (Exception)
+    }
+
+    /// <summary>El último tamaño pedido con <see cref="Resize"/>, esté conectada la sesión o no; null si nunca se pidió uno.</summary>
+    internal (int Columnas, int Filas)? UltimoTamañoPedido
+    {
+        get
         {
+            lock (_tamañoLock)
+            {
+                return _ultimoTamañoPedido;
+            }
+        }
+    }
+
+    /// <summary>Decide qué tamaño hay que mandarle al servidor para que el pseudo-terminal coincida con el último pedido.</summary>
+    /// <param name="delCanal">El tamaño con que el servidor tiene el pseudo-terminal.</param>
+    /// <param name="pedido">El último tamaño pedido a la sesión, o null si nunca se pidió uno.</param>
+    /// <returns>El tamaño a enviar, o null si el servidor ya tiene el correcto o no hay un tamaño pedido.</returns>
+    internal static (int Columnas, int Filas)? TamañoAReenviar(
+        (int Columnas, int Filas) delCanal, (int Columnas, int Filas)? pedido) =>
+        pedido is { } tamaño && tamaño != delCanal ? tamaño : null;
+
+    /// <summary>Le manda al servidor el último tamaño pedido si el pseudo-terminal tiene otro; un fallo al enviarlo se descarta y se reintenta con el pedido siguiente.</summary>
+    private void ReenviarTamañoPendiente()
+    {
+        lock (_tamañoLock)
+        {
+            if (_shell is not { } shell || TamañoAReenviar(_tamañoDelCanal, _ultimoTamañoPedido) is not { } tamaño)
+            {
+                return;
+            }
+
+            try
+            {
+                shell.ChangeWindowSize((uint)tamaño.Columnas, (uint)tamaño.Filas, 0, 0);
+                _tamañoDelCanal = tamaño;
+            }
+            catch (Exception)
+            {
+            }
         }
     }
 

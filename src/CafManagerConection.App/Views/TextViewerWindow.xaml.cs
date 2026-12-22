@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using System.Windows;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using CafManagerConection.App.Services;
@@ -162,7 +163,7 @@ public partial class TextViewerWindow : Window
         _ => null,
     };
 
-    /// <summary>Busca lo escrito y selecciona la primera coincidencia.</summary>
+    /// <summary>Busca lo escrito, selecciona y lleva a la vista la primera coincidencia, y deja el foco en el campo de búsqueda.</summary>
     /// <param name="sender">El campo de búsqueda.</param>
     /// <param name="e">El evento.</param>
     private void AlBuscar(object sender, RoutedEventArgs e)
@@ -177,7 +178,7 @@ public partial class TextViewerWindow : Window
 
         if (texto.Length == 0)
         {
-            _codigo.Selection.Select(_codigo.Document.ContentStart, _codigo.Document.ContentStart);
+            QuitarSeleccionDelCodigo();
             _resultado.Text = string.Empty;
             return;
         }
@@ -186,6 +187,7 @@ public partial class TextViewerWindow : Window
 
         if (i < 0)
         {
+            QuitarSeleccionDelCodigo();
             _resultado.Text = "sin coincidencias";
             return;
         }
@@ -195,13 +197,53 @@ public partial class TextViewerWindow : Window
 
         if (inicio is null || fin is null)
         {
+            QuitarSeleccionDelCodigo();
             _resultado.Text = string.Empty;
             return;
         }
 
         _codigo.Selection.Select(inicio, fin);
-        _codigo.Focus();
+        LlevarALaVista(inicio);
         _resultado.Text = "1 coincidencia";
+    }
+
+    /// <summary>Evita que Enter en el campo de búsqueda active el botón por defecto y cierre el visor.</summary>
+    /// <param name="sender">El campo de búsqueda.</param>
+    /// <param name="e">La tecla pulsada.</param>
+    private void AlTeclearEnBusqueda(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>Deja el documento resaltado sin nada seleccionado.</summary>
+    private void QuitarSeleccionDelCodigo() =>
+        _codigo.Selection.Select(_codigo.Document.ContentStart, _codigo.Document.ContentStart);
+
+    /// <summary>Desplaza el documento resaltado, sin darle el foco, hasta que la posición quede visible y centrada en lo que falte.</summary>
+    /// <param name="posicion">Dónde empieza la coincidencia.</param>
+    private void LlevarALaVista(TextPointer posicion)
+    {
+        var caracter = posicion.GetCharacterRect(LogicalDirection.Forward);
+
+        if (caracter.IsEmpty)
+        {
+            return;
+        }
+
+        if (caracter.Top < 0 || caracter.Bottom > _codigo.ViewportHeight)
+        {
+            _codigo.ScrollToVerticalOffset(
+                _codigo.VerticalOffset + caracter.Top - _codigo.ViewportHeight / 2);
+        }
+
+        if (caracter.Left < 0 || caracter.Right > _codigo.ViewportWidth)
+        {
+            _codigo.ScrollToHorizontalOffset(
+                _codigo.HorizontalOffset + caracter.Left - _codigo.ViewportWidth / 2);
+        }
     }
 
     /// <summary>Selecciona la primera coincidencia en la caja de salida sin quitarle el foco al campo de búsqueda.</summary>
@@ -268,8 +310,36 @@ public partial class TextViewerWindow : Window
     /// <param name="owner">La ventana dueña.</param>
     /// <param name="titulo">El título.</param>
     /// <param name="contenido">El texto de la configuración.</param>
-    public static void Mostrar(Window owner, string titulo, string contenido) =>
-        new TextViewerWindow(titulo, contenido, ResaltadorDeNginx.Analizar) { Owner = owner }.ShowDialog();
+    /// <param name="linea">La línea donde se posiciona el visor, contando desde 1; 0 o 1 lo deja al comienzo.</param>
+    public static void Mostrar(Window owner, string titulo, string contenido, int linea = 0)
+    {
+        var ventana = new TextViewerWindow(titulo, contenido, ResaltadorDeNginx.Analizar) { Owner = owner };
+
+        if (linea > 1)
+        {
+            ventana.Loaded += (_, _) => ventana.UbicarEnLaLinea(linea);
+        }
+
+        ventana.ShowDialog();
+    }
+
+    /// <summary>Selecciona una línea del texto y la trae a la vista.</summary>
+    /// <param name="linea">El número de línea, contando desde 1.</param>
+    private void UbicarEnLaLinea(int linea)
+    {
+        var inicio = LineasDeTexto.IndiceDeLinea(_mostrado, linea);
+        var fin = LineasDeTexto.FinDeLinea(_mostrado, inicio);
+
+        if (PosicionDe(inicio) is not { } desde || PosicionDe(fin) is not { } hasta)
+        {
+            return;
+        }
+
+        _codigo.Selection.Select(desde, hasta);
+        _codigo.UpdateLayout();
+        _codigo.ScrollToVerticalOffset(
+            _codigo.VerticalOffset + desde.GetCharacterRect(LogicalDirection.Forward).Top);
+    }
 
     /// <summary>Muestra la salida de un comando tal como llegó, sin resaltado, y la deja al final.</summary>
     /// <param name="owner">La ventana dueña.</param>

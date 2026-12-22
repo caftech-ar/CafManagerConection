@@ -1,20 +1,30 @@
 namespace CafManagerConection.Platform;
 
+/// <summary>El tipo de aplicación a la que pertenece un proceso reconocido.</summary>
 public enum ClaseDeAplicacion
 {
+    /// <summary>Un servidor web o proxy inverso.</summary>
     ServidorWeb,
+    /// <summary>Un motor de base de datos.</summary>
     BaseDeDatos,
+    /// <summary>Un motor de contenedores.</summary>
     Contenedor,
+    /// <summary>Un servicio de acceso remoto al servidor.</summary>
     AccesoRemoto,
+    /// <summary>Un supervisor de procesos.</summary>
     SupervisionDeProcesos,
+    /// <summary>Una aplicación escrita en un lenguaje o plataforma de desarrollo.</summary>
     Aplicacion,
+    /// <summary>Un servicio de mensajería o colas.</summary>
     Mensajeria,
+    /// <summary>Un servicio propio del sistema operativo.</summary>
     ServicioDelSistema,
 }
 
 /// <summary><c>Nombre</c> es cómo se la conoce, no cómo se llama su binario.</summary>
 public sealed record AplicacionConocida(string Nombre, ClaseDeAplicacion Clase);
 
+/// <summary>La tabla de aplicaciones que se reconocen por el nombre de su proceso.</summary>
 public static class AplicacionesConocidas
 {
     // Se busca la clave contenida y no la igualdad: los nombres reales traen sufijos (mysqld, python3.11).

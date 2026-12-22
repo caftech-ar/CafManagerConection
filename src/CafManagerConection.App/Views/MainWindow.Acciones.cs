@@ -80,6 +80,10 @@ public partial class MainWindow
                     icono: IconosDeLaInterfaz.CopiarAlPortapapeles);
                 Separar();
                 menu.Items.Add(MenuDeEtiquetas(nodo));
+                Agregar(
+                    TextoDeFavorita(web.IsFavorite),
+                    () => _ = CambiarFavoritaAsync(nodo, !web.IsFavorite),
+                    icono: IconosDeLaInterfaz.Favorito);
                 Agregar("Editar…", () => _ = EditarAsync(nodo), icono: IconosDeLaInterfaz.Editar);
                 Agregar(
                     "Duplicar", () => _ = DuplicarAsync(nodo),
@@ -110,6 +114,10 @@ public partial class MainWindow
                     icono: IconosDeLaInterfaz.CopiarAlPortapapeles);
                 Separar();
                 menu.Items.Add(MenuDeEtiquetas(nodo));
+                Agregar(
+                    TextoDeFavorita(conexion.IsFavorite),
+                    () => _ = CambiarFavoritaAsync(nodo, !conexion.IsFavorite),
+                    icono: IconosDeLaInterfaz.Favorito);
                 Agregar("Editar…", () => _ = EditarAsync(nodo), icono: IconosDeLaInterfaz.Editar);
 
                 // Sólo SSH: un túnel definido en una conexión RDP no lo levanta nadie.
@@ -243,6 +251,40 @@ public partial class MainWindow
         {
             _root.Logger.TechnicalError("cambiar la etiqueta desde el menú contextual", ex);
             Dialogos.Advertir(this, "No se pudo cambiar la etiqueta", ex.Message);
+        }
+    }
+
+    /// <summary>Texto del ítem del menú que marca o quita la favorita, según el estado actual de la conexión.</summary>
+    /// <param name="esFavorita">Si la conexión ya es favorita.</param>
+    /// <returns>«Quitar de favoritas» si lo es; «Marcar como favorita» si no.</returns>
+    public static string TextoDeFavorita(bool esFavorita) =>
+        esFavorita ? "Quitar de favoritas" : "Marcar como favorita";
+
+    /// <summary>Marca o quita de favoritas la conexión del nodo sin abrir el editor, y refresca el árbol.</summary>
+    /// <param name="nodo">El nodo de la conexión.</param>
+    /// <param name="favorita">Verdadero para marcarla, falso para quitarla.</param>
+    private async Task CambiarFavoritaAsync(NodoArbol nodo, bool favorita)
+    {
+        try
+        {
+            var resultado = await _root.ConnectionService
+                .SetFavoriteAsync(nodo.Id, favorita).ConfigureAwait(true);
+
+            if (AvisarSiFallo(resultado, "No se pudo cambiar la favorita"))
+            {
+                return;
+            }
+
+            await RefrescarArbolAsync(_busqueda.Text).ConfigureAwait(true);
+
+            _estado.Text = favorita
+                ? $"«{nodo.Nombre}» marcada como favorita"
+                : $"«{nodo.Nombre}» quitada de favoritas";
+        }
+        catch (Exception ex)
+        {
+            _root.Logger.TechnicalError("cambiar la favorita desde el menú contextual", ex);
+            Dialogos.Advertir(this, "No se pudo cambiar la favorita", ex.Message);
         }
     }
 
@@ -563,13 +605,27 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>Abre el editor de túneles de una conexión del árbol, con los anfitriones de sus sesiones abiertas.</summary>
+    /// <param name="nodo">La conexión elegida en el árbol.</param>
     private async Task EditarTunelesAsync(NodoArbol nodo)
     {
-        var editor = new TunnelEditorWindow(_root, nodo.Id) { Owner = this };
+        var editor = new TunnelEditorWindow(
+            _root, nodo.Id, anfitriones: AnfitrionesDeTuneles(nodo.Id)) { Owner = this };
         editor.ShowDialog();
 
         await Task.CompletedTask.ConfigureAwait(true);
     }
+
+    /// <summary>Los anfitriones de túneles de las sesiones abiertas de una conexión.</summary>
+    /// <param name="conexionId">Conexión de la que se buscan las sesiones.</param>
+    /// <returns>Un anfitrión por cada sesión abierta que ya levantó alguno; vacío si no hay ninguna.</returns>
+    private IReadOnlyList<Ssh.TunnelHost> AnfitrionesDeTuneles(Guid conexionId) =>
+        [.. _sesiones.Items.OfType<TabItem>()
+            .Select(t => t.Content)
+            .OfType<SessionView>()
+            .Where(v => v.ConnectionId == conexionId)
+            .Select(v => v.AnfitrionDeTunelesCreado)
+            .OfType<Ssh.TunnelHost>()];
 
     private async Task NuevaCarpetaAsync(Guid? padre = null)
     {

@@ -25,10 +25,10 @@ public partial class SessionView
     /// <summary>Cuántas muestras dibuja el gráfico de CPU y de memoria.</summary>
     private const int MuestrasDelGrafico = 24;
 
-    /// <summary>Arranca la franja de esta sesión, si está activa para esta conexión.</summary>
+    /// <summary>Arranca la franja de esta sesión, si está activa para esta conexión y nadie la detuvo mientras se leía la identidad del servidor.</summary>
     private async Task PrepararFranjaAsync()
     {
-        if (_comandos is null)
+        if (_comandos is not { } comandos)
         {
             return;
         }
@@ -38,7 +38,7 @@ public partial class SessionView
         var activa = AjustesReservados.Activo(
             _registro.Connection, AjustesReservados.BarraDeMetricas, ajustes.Activa);
 
-        if (!activa)
+        if (!activa || _dispuesto || !ReferenceEquals(_comandos, comandos))
         {
             return;
         }
@@ -46,15 +46,28 @@ public partial class SessionView
         ArmarFranja();
         MostrarEnLaFranja(null);
 
-        _colectorDeFranja = new ColectorDeFranja(
-            new EjecutorRemoto(_comandos), logger: _root.Logger);
+        var colector = new ColectorDeFranja(new EjecutorRemoto(comandos), logger: _root.Logger);
+        var corte = new CancellationTokenSource();
 
-        _corteDeFranja = new CancellationTokenSource();
+        _colectorDeFranja = colector;
+        _corteDeFranja = corte;
 
-        await _colectorDeFranja
-            .LeerIdentidadAsync(
-                Domain.Settings.Defaults.MetricsQueryTimeoutSeconds, _corteDeFranja.Token)
-            .ConfigureAwait(true);
+        try
+        {
+            await colector
+                .LeerIdentidadAsync(
+                    Domain.Settings.Defaults.MetricsQueryTimeoutSeconds, corte.Token)
+                .ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (corte.IsCancellationRequested)
+        {
+            return;
+        }
 
         _relojDeFranja.Interval = TimeSpan.FromSeconds(ajustes.Segundos);
         _relojDeFranja.Tick += AlTocarElRelojDeFranja;
@@ -278,8 +291,8 @@ public partial class SessionView
         bloque.Text = texto;
         bloque.Foreground = Pinceles.De(nivel switch
         {
-            NivelDeMedida.Critico => "EstadoError",
-            NivelDeMedida.Advertencia => "MedidaAdvertencia",
+            NivelDeMedida.Critico => "ConsolaError",
+            NivelDeMedida.Advertencia => "ConsolaAdvertencia",
             _ => clave is "carga" or "actividad" ? "TextoConsolaTenue" : "TextoConsola",
         });
 

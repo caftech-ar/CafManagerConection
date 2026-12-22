@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:v="clr-namespace:CafManagerConection.App.Views"
+        xmlns:temas="clr-namespace:CafManagerConection.App.Themes"
         Title="Preferencias"
         Height="780" Width="820"
         MinHeight="640" MinWidth="680"
@@ -29,7 +30,8 @@
         <Grid DockPanel.Dock="Bottom" Margin="0,14,0,0">
             <TextBlock x:Name="_estado" Style="{StaticResource Tenue}"
                        VerticalAlignment="Center" HorizontalAlignment="Left"
-                       TextTrimming="CharacterEllipsis" MaxWidth="420" />
+                       TextWrapping="Wrap" MaxWidth="420" MaxHeight="64"
+                       temas:AyudaDeTextoRecortado.Activa="True" />
 
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Content="Cerrar" Style="{StaticResource BotonPrimario}"
@@ -316,8 +318,10 @@
                                               BorderThickness="0">
                                         <DataGrid.Columns>
                                             <DataGridTextColumn Header="Cuándo" Binding="{Binding Cuando}"
+                                                                SortMemberPath="Momento"
                                                                 Width="150" />
                                             <DataGridTextColumn Header="Tamaño" Binding="{Binding Tamano}"
+                                                                SortMemberPath="Bytes"
                                                                 Width="90" />
                                             <DataGridTextColumn Header="Archivo" Binding="{Binding Archivo}"
                                                                 Width="*" />

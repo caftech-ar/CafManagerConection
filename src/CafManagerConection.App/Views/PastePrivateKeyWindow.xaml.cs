@@ -17,6 +17,8 @@ public partial class PastePrivateKeyWindow : Window
     private ReconocimientoClavePegada _reconocimiento =
         ReconocedorDeClavePegada.Reconocer(null);
 
+    /// <summary>Arma la ventana con el foco inicial en el área donde se pega la clave.</summary>
+    /// <param name="root">Raíz de composición con los servicios.</param>
     private PastePrivateKeyWindow(CompositionRoot root)
     {
         _root = root;
@@ -26,6 +28,8 @@ public partial class PastePrivateKeyWindow : Window
 
         MostrarReconocimiento();
         ActualizarDestino();
+
+        Loaded += (_, _) => _pegado.Focus();
     }
 
     /// <summary>Ruta del archivo recién escrito, o null si se canceló.</summary>
@@ -112,6 +116,9 @@ public partial class PastePrivateKeyWindow : Window
             : $"Se va a guardar dentro de: {_escritor.CarpetaSsh}";
     }
 
+    /// <summary>Valida lo pegado y el nombre, guarda la clave y cierra; si algo falla, deja el texto pegado y el motivo a la vista.</summary>
+    /// <param name="sender">El botón Guardar.</param>
+    /// <param name="e">Datos del clic, que acá no se usan.</param>
     private void AlGuardar(object sender, RoutedEventArgs e)
     {
         OcultarError();
@@ -146,28 +153,36 @@ public partial class PastePrivateKeyWindow : Window
             return;
         }
 
+        if (ExisteElArchivo(nombre))
+        {
+            MostrarError(
+                $"Ya existe un archivo llamado «{nombre}» en {_escritor.CarpetaSsh}. "
+                + "Elegí otro nombre.");
+            return;
+        }
+
         try
         {
             RutaGuardada = _escritor.Guardar(nombre, _pegado.Text);
         }
-        catch (IOException ex)
-        {
-            MostrarError(ex.Message);
-            return;
-        }
         catch (Exception ex)
         {
             _root.Logger.TechnicalError("guardar la clave privada pegada", ex);
-            MostrarError("No se pudo guardar el archivo.");
+            MostrarError(
+                "No se pudo guardar el archivo. Revisá que la carpeta admita escritura y tenga "
+                + "espacio libre. El motivo quedó en el registro.");
             return;
         }
-        finally
-        {
-            _pegado.Clear();
-        }
 
+        _pegado.Clear();
         DialogResult = true;
     }
+
+    /// <summary>Dice si la carpeta de claves ya tiene un archivo con ese nombre.</summary>
+    /// <param name="nombre">El nombre elegido para el archivo.</param>
+    /// <returns>Verdadero si ya existe.</returns>
+    private bool ExisteElArchivo(string nombre) =>
+        File.Exists(System.IO.Path.Combine(_escritor.CarpetaSsh, nombre));
 
     private void MostrarError(string mensaje)
     {

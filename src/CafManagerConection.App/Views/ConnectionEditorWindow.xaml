@@ -10,7 +10,7 @@
 
     <Grid Margin="20">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -30,6 +30,7 @@
                     </StackPanel>
                 </TabItem.Header>
 
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <Grid Margin="4,14,4,4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -136,6 +137,7 @@
                         </Border>
                     </StackPanel>
                 </Grid>
+                </ScrollViewer>
             </TabItem>
 
             <TabItem x:Name="_pestanaProtocolo">
@@ -151,6 +153,7 @@
                     </StackPanel>
                 </TabItem.Header>
 
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <Grid Margin="4,14,4,4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -478,6 +481,7 @@
                         </Border>
                     </StackPanel>
                 </Grid>
+                </ScrollViewer>
             </TabItem>
 
             <TabItem x:Name="_pestanaAvanzado">
@@ -493,6 +497,7 @@
                     </StackPanel>
                 </TabItem.Header>
 
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <Grid Margin="4,14,4,4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -589,6 +594,7 @@
                         </Border>
                     </StackPanel>
                 </Grid>
+                </ScrollViewer>
             </TabItem>
         </TabControl>
 

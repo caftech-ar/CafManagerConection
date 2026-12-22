@@ -124,6 +124,85 @@ public static class ResumenDeListado
             : $"{texto}, {enlacesOmitidos} enlace(s) simbólico(s) omitido(s)";
     }
 
+    /// <summary>Lo que dice el panel cuando no puede leer una carpeta porque se perdió la conexión SFTP.</summary>
+    /// <param name="carpeta">La carpeta que se intentó leer.</param>
+    /// <returns>El aviso, con la indicación de cómo reconectar.</returns>
+    public static string ConexionPerdida(string carpeta) =>
+        $"{carpeta} — se perdió la conexión SFTP con el servidor. Reconectar la abre de nuevo.";
+
+    /// <summary>Frase con que termina la bajada de una carpeta.</summary>
+    /// <param name="archivos">Cuántos archivos se guardaron.</param>
+    /// <param name="destino">La carpeta local elegida.</param>
+    /// <param name="omitidos">Cuántas entradas se dejaron afuera por tener un nombre que Windows no admite.</param>
+    /// <param name="fallos">Una línea «archivo: motivo» por cada archivo que falló; null si no hubo ninguno.</param>
+    /// <returns>La frase, con el aviso de las omitidas y la cantidad de fallidos con el primer motivo cuando los hubo.</returns>
+    public static string DeBajada(
+        int archivos, string destino, int omitidos, IReadOnlyList<string>? fallos = null)
+    {
+        var texto = $"{archivos} archivo(s) guardados en {destino}";
+
+        if (omitidos > 0)
+        {
+            texto += $", {omitidos} entrada(s) omitida(s) por tener un nombre que Windows no admite";
+        }
+
+        return fallos is { Count: > 0 } ? $"{texto}{ConError(fallos)}" : texto;
+    }
+
+    /// <summary>Frase con que termina la subida de archivos y carpetas.</summary>
+    /// <param name="subidos">Cuántos archivos se subieron.</param>
+    /// <param name="destino">La carpeta remota.</param>
+    /// <param name="fallos">Una línea «archivo: motivo» por cada archivo o carpeta que falló.</param>
+    /// <returns>La frase, con la cantidad de fallidos y el primer motivo cuando los hubo.</returns>
+    public static string DeSubida(int subidos, string destino, IReadOnlyList<string> fallos)
+    {
+        var texto = $"{subidos} archivo(s) subidos a {destino}";
+
+        return fallos.Count == 0 ? texto : $"{texto}{ConError(fallos)}";
+    }
+
+    /// <summary>Frase con que termina una bajada que el usuario canceló en un conflicto de nombres.</summary>
+    /// <param name="archivos">Cuántos archivos ya se habían guardado.</param>
+    /// <param name="destino">La carpeta local elegida.</param>
+    /// <returns>La frase, que aclara que no se bajó nada más.</returns>
+    public static string BajadaCancelada(int archivos, string destino) =>
+        $"Bajada cancelada: {archivos} archivo(s) guardados en {destino}. No se bajó nada más.";
+
+    /// <summary>El texto de ayuda de un resumen con fallos: uno por línea, y cuántos más hay si son demasiados para una ayuda emergente.</summary>
+    /// <param name="fallos">Una línea «archivo: motivo» por cada fallo.</param>
+    /// <returns>El detalle, o null si no hubo fallos.</returns>
+    public static string? DetalleDeFallos(IReadOnlyList<string> fallos)
+    {
+        if (fallos.Count == 0)
+        {
+            return null;
+        }
+
+        var lineas = fallos.Take(MaximoDeFallosEnLaAyuda).ToList();
+
+        if (fallos.Count > MaximoDeFallosEnLaAyuda)
+        {
+            lineas.Add($"… y {fallos.Count - MaximoDeFallosEnLaAyuda} más");
+        }
+
+        return string.Join(Environment.NewLine, lineas);
+    }
+
+    /// <summary>La cantidad de fallos que se listan en la ayuda emergente de un resumen.</summary>
+    public const int MaximoDeFallosEnLaAyuda = 50;
+
+    /// <summary>El tramo de un resumen que cuenta los fallidos y da el primer motivo.</summary>
+    /// <param name="fallos">Una línea «archivo: motivo» por cada fallo; no puede estar vacía.</param>
+    private static string ConError(IReadOnlyList<string> fallos) =>
+        $", {fallos.Count} con error. Primer error: {fallos[0]}";
+
+    /// <summary>Frase con que termina una subida que el usuario canceló en un conflicto de nombres.</summary>
+    /// <param name="archivos">Cuántos archivos ya se habían subido.</param>
+    /// <param name="destino">La carpeta remota.</param>
+    /// <returns>La frase, que aclara que no se subió nada más.</returns>
+    public static string SubidaCancelada(int archivos, string destino) =>
+        $"Subida cancelada: {archivos} archivo(s) subidos a {destino}. No se subió nada más.";
+
     public static string ConfirmacionDeSubida(string carpeta, string servidor, int elementos) =>
         $"Se van a subir {elementos} elemento(s) a «{carpeta}» en {servidor}."
         + Environment.NewLine
@@ -135,6 +214,8 @@ public static class ResumenDeListado
 public sealed class NodoRemoto : INotifyPropertyChanged
 {
     private const string TextoDelMarcador = "Cargando…";
+
+    private const string TextoDelFallo = "No se pudo leer la carpeta. Actualizar la vuelve a leer.";
 
     private bool _expandido;
 
@@ -159,9 +240,13 @@ public sealed class NodoRemoto : INotifyPropertyChanged
         }
     }
 
-    private NodoRemoto()
+    private NodoRemoto() : this(TextoDelMarcador)
     {
-        Nombre = TextoDelMarcador;
+    }
+
+    private NodoRemoto(string textoDelMarcador)
+    {
+        Nombre = textoDelMarcador;
         Ruta = string.Empty;
         Tamano = string.Empty;
         Modificado = string.Empty;
@@ -193,6 +278,9 @@ public sealed class NodoRemoto : INotifyPropertyChanged
 
     public bool CargaPendiente { get; private set; }
 
+    /// <summary>Indica que el último intento de leer la carpeta falló y el nivel sigue sin cargarse.</summary>
+    public bool CargaFallida { get; private set; }
+
     public string ClaveDePincel => IconosDeArchivoRemoto.ClaveDePincel(Tipo);
 
     public string ClaveDeIcono => IconosDeArchivoRemoto.ClaveDeIcono(Tipo);
@@ -217,7 +305,7 @@ public sealed class NodoRemoto : INotifyPropertyChanged
 
             if (value && CargaPendiente)
             {
-                SolicitaCarga?.Invoke(this, EventArgs.Empty);
+                PedirCarga();
             }
         }
     }
@@ -233,6 +321,17 @@ public sealed class NodoRemoto : INotifyPropertyChanged
         }
 
         CargaPendiente = false;
+        CargaFallida = false;
+        Notificar(nameof(CargaPendiente));
+    }
+
+    /// <summary>Deja la carpeta lista para reintentar: reemplaza el marcador de carga por un aviso de que no se pudo leer y conserva la carga pendiente.</summary>
+    public void MarcarFallo()
+    {
+        Hijos.Clear();
+        Hijos.Add(new NodoRemoto(TextoDelFallo));
+        CargaPendiente = true;
+        CargaFallida = true;
         Notificar(nameof(CargaPendiente));
     }
 
@@ -241,6 +340,7 @@ public sealed class NodoRemoto : INotifyPropertyChanged
         Hijos.Clear();
         Hijos.Add(new NodoRemoto());
         CargaPendiente = true;
+        CargaFallida = false;
         Notificar(nameof(CargaPendiente));
 
         if (_expandido)
@@ -257,8 +357,21 @@ public sealed class NodoRemoto : INotifyPropertyChanged
         }
         else if (CargaPendiente)
         {
-            SolicitaCarga?.Invoke(this, EventArgs.Empty);
+            PedirCarga();
         }
+    }
+
+    /// <summary>Avisa que hay que leer el nivel, y si el intento anterior había fallado vuelve a mostrar el marcador de carga.</summary>
+    private void PedirCarga()
+    {
+        if (CargaFallida)
+        {
+            CargaFallida = false;
+            Hijos.Clear();
+            Hijos.Add(new NodoRemoto());
+        }
+
+        SolicitaCarga?.Invoke(this, EventArgs.Empty);
     }
 
     private void Notificar([CallerMemberName] string? propiedad = null) =>

@@ -14,6 +14,8 @@ public sealed class DatabaseInitializer : IDatabaseInitializer
     private const int SqliteCorrupt = 11;
     private const int SqliteNotADatabase = 26;
 
+    private static readonly string[] SufijosAuxiliares = ["-wal", "-shm"];
+
     private readonly ISqliteConnectionFactory _factory;
     private readonly AppPaths _paths;
     private readonly IAppLogger? _logger;
@@ -118,7 +120,9 @@ public sealed class DatabaseInitializer : IDatabaseInitializer
         return new DatabaseStartupResult(applied, from, to);
     }
 
-    /// <summary>Aparta la base ilegible sin destruirla. Devuelve <c>null</c> si no se movió nada, para no informar una ruta que no existe.</summary>
+    /// <summary>Aparta la base ilegible sin destruirla, junto con su archivo de registro de escritura y su memoria compartida si existen.</summary>
+    /// <param name="cause">Error que mostró que la base es ilegible; se registra si no se la puede apartar.</param>
+    /// <returns>La ruta de la copia apartada, o <c>null</c> si no se movió nada, para no informar una ruta que no existe.</returns>
     private string? PreserveCorrupted(Exception cause)
     {
         var preserved = _paths.CorruptedDatabasePath(_time.GetUtcNow());
@@ -130,26 +134,63 @@ public sealed class DatabaseInitializer : IDatabaseInitializer
 
         SqliteConnection.ClearAllPools();
 
-        for (var intento = 0; intento < 3; intento++)
+        try
+        {
+            MoverConReintento(_paths.DatabasePath, preserved);
+        }
+        catch (IOException ex)
+        {
+            _logger?.TechnicalError("preservar la base corrupta", ex);
+            _logger?.TechnicalError("causa original", cause);
+            return null;
+        }
+
+        foreach (var sufijo in SufijosAuxiliares)
+        {
+            PreservarAuxiliar(_paths.DatabasePath + sufijo, preserved + sufijo);
+        }
+
+        return preserved;
+    }
+
+    /// <summary>Mueve un archivo auxiliar de la base ilegible junto a su copia apartada; si no se puede, lo registra y el arranque sigue.</summary>
+    /// <param name="origen">Ruta del archivo auxiliar junto a la base ilegible.</param>
+    /// <param name="destino">Ruta de la copia apartada más el mismo sufijo.</param>
+    private void PreservarAuxiliar(string origen, string destino)
+    {
+        if (!File.Exists(origen))
+        {
+            return;
+        }
+
+        try
+        {
+            MoverConReintento(origen, destino);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger?.TechnicalError($"preservar {Path.GetFileName(origen)} junto a la base corrupta", ex);
+        }
+    }
+
+    /// <summary>Mueve un archivo sin pisar el destino y reintenta dos veces, porque otro proceso puede estar soltándolo todavía.</summary>
+    /// <param name="origen">Archivo que se mueve.</param>
+    /// <param name="destino">Ruta nueva, que no debe existir.</param>
+    /// <exception cref="IOException">Si tras tres intentos no se pudo mover o el destino ya existe.</exception>
+    private static void MoverConReintento(string origen, string destino)
+    {
+        for (var intento = 0; ; intento++)
         {
             try
             {
-                File.Move(_paths.DatabasePath, preserved, overwrite: false);
-                return preserved;
+                File.Move(origen, destino, overwrite: false);
+                return;
             }
             catch (IOException) when (intento < 2)
             {
                 Thread.Sleep(50);
             }
-            catch (IOException ex)
-            {
-                _logger?.TechnicalError("preservar la base corrupta", ex);
-                _logger?.TechnicalError("causa original", cause);
-                return null;
-            }
         }
-
-        return null;
     }
 
     private static int GetUserVersion(SqliteConnection connection)

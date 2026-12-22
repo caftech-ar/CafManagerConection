@@ -12,7 +12,7 @@
 
     <!-- 4,5:1 sobre el fondo oscuro de WPF-UI (#202020) -->
     <SolidColorBrush x:Key="Primario" Color="#FF3F84F6" />
-    <SolidColorBrush x:Key="PrimarioTexto" Color="#FFFFFFFF" />
+    <SolidColorBrush x:Key="PrimarioTexto" Color="#FF0A0A0A" />
     <SolidColorBrush x:Key="Destructivo" Color="#FFF04B4B" />
 
     <SolidColorBrush x:Key="MedidaNormal" Color="#FF22C55E" />
@@ -37,7 +37,7 @@
     <SolidColorBrush x:Key="BordeConsola" Color="#FF60606B" />
     <SolidColorBrush x:Key="TextoConsola" Color="#FFD4D4D8" />
     <SolidColorBrush x:Key="TextoConsolaFuerte" Color="#FFFAFAFA" />
-    <SolidColorBrush x:Key="TextoConsolaTenue" Color="#FF8A8A8A" />
+    <SolidColorBrush x:Key="TextoConsolaTenue" Color="#FF9A9AA3" />
     <SolidColorBrush x:Key="RealceConsola" Color="#26FFFFFF" />
     <SolidColorBrush x:Key="RealceConsolaFuerte" Color="#3DFFFFFF" />
     <SolidColorBrush x:Key="PulgarConsola" Color="#50FFFFFF" />

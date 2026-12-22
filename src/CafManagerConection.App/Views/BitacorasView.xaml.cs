@@ -22,7 +22,14 @@ public partial class BitacorasView : UserControl, IDisposable
     private bool _dispuesto;
 
     /// <summary>Una fila del listado, ya lista para mostrar.</summary>
-    public sealed record Fila(string Cuando, string Conexion, string Tamano, BitacoraEnDisco Origen);
+    public sealed record Fila(string Cuando, string Conexion, string Tamano, BitacoraEnDisco Origen)
+    {
+        /// <summary>El instante en que empezó la sesión, por el que se ordena la columna de fecha.</summary>
+        public DateTimeOffset Inicio => Origen.Inicio;
+
+        /// <summary>El tamaño del archivo en bytes, por el que se ordena la columna de tamaño.</summary>
+        public long Bytes => Origen.Bytes;
+    }
 
     public BitacorasView(CompositionRoot root, string carpeta, string? conexion = null)
     {
@@ -68,6 +75,7 @@ public partial class BitacorasView : UserControl, IDisposable
         Filtrar();
     }
 
+    /// <summary>Arma el listado con las bitácoras de la conexión elegida y actualiza el resumen.</summary>
     private void Filtrar()
     {
         var elegida = _filtro.SelectedItem as string;

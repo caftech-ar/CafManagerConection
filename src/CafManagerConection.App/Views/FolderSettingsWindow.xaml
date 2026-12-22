@@ -12,7 +12,7 @@
     <Grid Margin="20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -23,6 +23,7 @@
         <TabControl x:Name="_pestanas" Grid.Row="1" MinHeight="300">
 
             <TabItem Header="General">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <Grid Margin="4,14,4,4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -78,6 +79,7 @@
                         </Border>
                     </StackPanel>
                 </Grid>
+                </ScrollViewer>
             </TabItem>
 
             <TabItem x:Name="_pestanaAcceso">
@@ -93,6 +95,7 @@
                     </StackPanel>
                 </TabItem.Header>
 
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <Grid Margin="4,14,4,4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -245,9 +248,11 @@
                         </Border>
                     </StackPanel>
                 </Grid>
+                </ScrollViewer>
             </TabItem>
 
             <TabItem Header="RDP">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <Grid Margin="4,14,4,4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -364,6 +369,7 @@
                         </Border>
                     </StackPanel>
                 </Grid>
+                </ScrollViewer>
             </TabItem>
 
             <TabItem x:Name="_pestanaSsh">
@@ -379,6 +385,7 @@
                     </StackPanel>
                 </TabItem.Header>
 
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <Grid Margin="4,14,4,4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -461,6 +468,7 @@
                         </Border>
                     </StackPanel>
                 </Grid>
+                </ScrollViewer>
             </TabItem>
         </TabControl>
 

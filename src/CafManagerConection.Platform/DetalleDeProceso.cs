@@ -2,33 +2,51 @@ namespace CafManagerConection.Platform;
 
 // Sólo lectura: no hay matar, ni señalar, ni cambiar prioridad; un kill equivocado no tiene deshacer.
 // Cada dato se lee por separado: sin permisos los enlaces de /proc fallan y el resto de la ficha sale igual.
+/// <summary>La ficha de un proceso del servidor: quién lo corre, qué binario es, desde dónde y con qué comando.</summary>
 public sealed record DetalleDeProceso
 {
+    /// <summary>El identificador del proceso.</summary>
     public int Pid { get; init; }
 
+    /// <summary>El nombre del proceso.</summary>
     public string Nombre { get; init; } = string.Empty;
 
+    /// <summary>El usuario dueño del proceso; null si no se leyó.</summary>
     public string? Usuario { get; init; }
 
+    /// <summary>La ruta del binario que ejecuta; null si no se pudo leer.</summary>
     public string? Binario { get; init; }
 
+    /// <summary>El directorio de trabajo del proceso; null si no se pudo leer.</summary>
     public string? Directorio { get; init; }
 
+    /// <summary>La línea de comando con sus argumentos; null si no se leyó.</summary>
     public string? Comando { get; init; }
 
+    /// <summary>Cuánto lleva corriendo; null si no se leyó.</summary>
     public TimeSpan? Corriendo { get; init; }
 
+    /// <summary>El identificador del proceso padre; null si no se leyó.</summary>
     public int? Padre { get; init; }
 
+    /// <summary>La cantidad de hilos; null si no se leyó.</summary>
     public int? Hilos { get; init; }
 
+    /// <summary>Los datos que no se pudieron leer por falta de permisos, cada uno explicado.</summary>
     public IReadOnlyList<string> NoSePudo { get; init; } = [];
 
+    /// <summary>Si el proceso existe en el servidor.</summary>
     public bool Existe { get; init; }
 
+    /// <summary>Si se leyó algún dato del proceso además de su nombre.</summary>
     public bool TieneAlgo =>
         Usuario is not null || Binario is not null || Comando is not null || Hilos is not null;
 
+    /// <summary>Arma la ficha a partir de lo que imprimió el comando de lectura.</summary>
+    /// <param name="pid">El identificador del proceso consultado.</param>
+    /// <param name="nombre">El nombre a usar si la salida no trae uno.</param>
+    /// <param name="salida">La salida del comando, dividida en tramos por marcas.</param>
+    /// <returns>La ficha; <see cref="Existe"/> es falso si el servidor no mostró el proceso.</returns>
     public static DetalleDeProceso Interpretar(int pid, string nombre, string salida)
     {
         var tramos = Cortar(salida ?? string.Empty);

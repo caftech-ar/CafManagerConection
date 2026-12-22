@@ -82,6 +82,12 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
     private bool _reconectando;
     private bool _dispuesto;
 
+    /// <summary>Si la sesión llegó a Conectada en el intento actual; vuelve a falso al empezar cada intento.</summary>
+    private bool _conectoEnEsteIntento;
+
+    /// <summary>Si el terminal quedó a la vista, sin entrada, porque la sesión se cortó después de conectar.</summary>
+    private bool _terminalConservado;
+
     /// <summary>El contenedor de WinForms que aloja el control de RDP; es lo que se mueve entre la pestaña y la ventana propia.</summary>
     private System.Windows.Forms.Control? _contenedorRdp;
 
@@ -101,6 +107,9 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
     /// <summary>Demora antes de aplicar lo que se escribió en la barra de búsqueda.</summary>
     private readonly DispatcherTimer _demoraBusqueda = new() { Interval = TimeSpan.FromMilliseconds(150) };
 
+    /// <summary>Arma la vista de una sesión; la conexión no se abre hasta <see cref="ConnectAsync"/>.</summary>
+    /// <param name="root">La raíz de composición de la aplicación.</param>
+    /// <param name="registro">La conexión a abrir, con sus ajustes.</param>
     public SessionView(CompositionRoot root, ConnectionRecord registro)
     {
         _root = root;
@@ -108,6 +117,7 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
 
         InitializeComponent();
         PrepararBarraFlotante();
+        IsVisibleChanged += AlCambiarLaVisibilidadDeLaPestana;
 
         _demoraBusqueda.Tick += (_, _) =>
         {
@@ -128,6 +138,9 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
     public string Nombre => _registro.Connection.Name;
 
     public SessionState State { get; private set; } = SessionState.Disconnected;
+
+    /// <summary>El motivo con el que la sesión pasó a su estado actual, o null si no hubo fallo.</summary>
+    public SessionFailure? UltimoFallo { get; private set; }
 
     /// <summary>Lo que tardó el saludo en abrir esta sesión. <c>null</c> mientras no haya conectado.</summary>
     public TimeSpan? TardoEnAbrir { get; private set; }
@@ -158,11 +171,21 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
     /// <summary>Se apretó F12 con el foco dentro de la sesión.</summary>
     public event EventHandler? PidioConsola;
 
+    /// <summary>Se apretó Ctrl+Tab (1) o Ctrl+Shift+Tab (-1) con el foco dentro de la sesión.</summary>
+    public event EventHandler<int>? PidioCambiarDePestana;
+
     /// <summary>Algo que contar en la barra de estado de la ventana.</summary>
     public event EventHandler<string>? Informo;
 
     public async Task ConnectAsync()
     {
+        _conectoEnEsteIntento = false;
+
+        if (_terminal is not null)
+        {
+            SoltarElTerminalYElMarco();
+        }
+
         _reintentar.Visibility = Visibility.Collapsed;
         _aviso.Visibility = Visibility.Visible;
         _mensaje.Text = "Conectando…";
@@ -256,7 +279,10 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         }
     }
 
-    private void AlReintentar(object sender, RoutedEventArgs e) => _ = ConnectAsync();
+    /// <summary>Vuelve a abrir la conexión desarmando antes la anterior.</summary>
+    /// <param name="sender">El botón de reintentar.</param>
+    /// <param name="e">Datos del clic, que acá no se usan.</param>
+    private void AlReintentar(object sender, RoutedEventArgs e) => _ = ReconectarAsync();
 
     /// <summary>Cierra la conexión y la vuelve a abrir, sin cerrar la pestaña.</summary>
     public async Task ReconectarAsync()
@@ -284,6 +310,13 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
 
     /// <summary>Deja la sesión como si nunca se hubiera conectado, salvo la credencial y la huella.</summary>
     private void DesarmarParaReconectar()
+    {
+        SoltarLaConexion();
+        SoltarElTerminalYElMarco();
+    }
+
+    /// <summary>Suelta lo que depende de la conexión —ssh, rdp, paneles, túneles, archivos, bitácora y franja de métricas— y deja el terminal, su marco y la barra de acciones como están.</summary>
+    private void SoltarLaConexion()
     {
         CerrarPanel();
 
@@ -316,6 +349,7 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
 
         _comandos = null;
         _inventario = null;
+        DescartarLoArmadoSobreElEjecutor();
 
         _tunelesDefinidos = [];
 
@@ -339,9 +373,6 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         Aislar(CerrarBitacora);
         Aislar(DetenerLaFranja);
 
-        Aislar(() => _terminal?.Dispose());
-        _terminal = null;
-
         Aislar(() =>
         {
             if (_archivos is { } archivos)
@@ -355,6 +386,16 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         _accesos.Clear();
         _barra.Children.Clear();
         _marcoBarra.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Dispone el terminal y esconde su marco, la barra de acciones, la búsqueda y la franja de caída.</summary>
+    private void SoltarElTerminalYElMarco()
+    {
+        _terminalConservado = false;
+        _franjaDeCaida.Visibility = Visibility.Collapsed;
+
+        Aislar(() => _terminal?.Dispose());
+        _terminal = null;
 
         _barraSesion.Visibility = Visibility.Collapsed;
         _barraFlotante.IsOpen = false;
@@ -365,6 +406,10 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         _barraBusqueda.Visibility = Visibility.Collapsed;
     }
 
+    /// <summary>Abre el terminal de la sesión SSH y lo deja conectado a la conexión.</summary>
+    /// <param name="efectivo">Los ajustes efectivos de la conexión.</param>
+    /// <param name="inicio">El instante en que empezó a conectarse.</param>
+    /// <returns>Una tarea que termina cuando la sesión quedó abierta.</returns>
     private async Task ConectarSshAsync(EffectiveSettings efectivo, DateTimeOffset inicio)
     {
         _terminal = new TerminalControl { Dock = System.Windows.Forms.DockStyle.Fill };
@@ -421,12 +466,19 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
                 return;
             }
 
-            _ssh?.Send(bytes);
+            if (!_terminalConservado)
+            {
+                _ssh?.Send(bytes);
+            }
         };
         _terminal.PidioDiagnostico += (_, _) => PidioConsola?.Invoke(this, EventArgs.Empty);
         _terminal.PidioPaleta += (_, _) => Dispatcher.BeginInvoke(AbrirPaleta);
         _terminal.PidioBusqueda += (_, _) => Dispatcher.BeginInvoke(AbrirBusqueda);
+        _terminal.PidioCambiarDePestana += (_, desplazamiento) =>
+            Dispatcher.BeginInvoke(() => PidioCambiarDePestana?.Invoke(this, desplazamiento));
+        _terminal.BusquedaActualizada += (_, _) => Dispatcher.BeginInvoke(ActualizarContadorBusqueda);
         _terminal.PidioConfirmarPegado += AlPedirConfirmacionDePegado;
+        EnlazarElTituloRemoto(_terminal);
 
         _terminal.CambioElZoom += (_, puntos) => Dispatcher.BeginInvoke(() =>
         {
@@ -662,6 +714,12 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
     private void AlPedirConfirmacionDePegado(
         object? origen, Terminal.TerminalControl.ConfirmacionDePegado pregunta)
     {
+        if (_terminalConservado)
+        {
+            pregunta.Aceptado = false;
+            return;
+        }
+
         if (Window.GetWindow(this) is not { } ventana)
         {
             return;
@@ -676,6 +734,8 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
             "Pegar");
     }
 
+    /// <summary>Ofrece guardar en el vault la contraseña tipeada y, si se acepta, escribe sólo el secreto sin tocar la conexión en la base.</summary>
+    /// <returns>Tarea que termina cuando se resolvió la oferta; un fallo de escritura se registra y no se propaga.</returns>
     private async Task OfrecerGuardarCredencialAsync()
     {
         if (_usuarioParaOfrecerGuardado is not { } usuario)
@@ -711,8 +771,6 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
                 credencial.Secret.ToArray()).ConfigureAwait(true);
 
             _registro.Connection.TieneSecreto = true;
-            _registro.Connection.Touch();
-            await _root.Connections.UpdateAsync(_registro).ConfigureAwait(true);
         }
         catch (Exception ex)
         {
@@ -757,6 +815,7 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         switch (cambio.State)
         {
             case SessionState.Connected when _terminal is { } terminal:
+                _conectoEnEsteIntento = true;
                 _aviso.Visibility = Visibility.Collapsed;
                 _marcoSesion.Visibility = Visibility.Visible;
                 terminal.Focus();
@@ -775,6 +834,13 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
             case SessionState.Error:
                 LimpiarContraseñaInteractivaPendiente();
 
+                if (Services.TerminalDeSesionCaida.Conservar(cambio.State, _conectoEnEsteIntento))
+                {
+                    SoltarLaConexion();
+                    MostrarCaida(cambio.Failure);
+                    break;
+                }
+
                 DesarmarParaReconectar();
 
                 MostrarError(cambio.Failure);
@@ -792,37 +858,45 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         CambiarEstado(cambio.State, cambio.Failure);
     }
 
-    /// <summary>Huella ya resuelta en esta sesión, con la decisión que se tomó.</summary>
-    private (string Huella, HostKeyDecision Decision)? _huellaResuelta;
+    /// <summary>Las huellas de host que el usuario aceptó en esta vista; el rechazo no se recuerda.</summary>
+    private readonly HuellasAceptadas _huellasAceptadas = new();
 
+    /// <summary>Resuelve la huella que presenta un servidor: la aceptada antes en esta vista, o la que decida el usuario en el diálogo.</summary>
+    /// <param name="connectionId">La conexión que verifica.</param>
+    /// <param name="host">El servidor.</param>
+    /// <param name="fingerprint">La huella presentada, con formato <c>SHA256:base64</c>.</param>
+    /// <param name="known">La huella que traía el pedido al armarse; el diálogo muestra la vigente de la conexión si hay una.</param>
+    /// <returns>La decisión sobre la huella.</returns>
     public HostKeyDecision Verify(Guid connectionId, string host, string fingerprint, string? known)
     {
-        if (_huellaResuelta is { } resuelta
-            && string.Equals(resuelta.Huella, fingerprint, StringComparison.Ordinal))
+        var conocida = HuellasAceptadas.Conocida(_registro.Ssh?.KnownHostFingerprint, known);
+
+        return _huellasAceptadas.Resolver(
+            fingerprint,
+            () => Dispatcher.Invoke<HostKeyDecision>(
+                () => PreguntarPorLaHuella(host, fingerprint, conocida)));
+    }
+
+    /// <summary>Muestra el diálogo de huella de host en el hilo de interfaz.</summary>
+    /// <param name="host">El servidor.</param>
+    /// <param name="fingerprint">La huella presentada.</param>
+    /// <param name="conocida">La huella guardada de la conexión, o null si es la primera vez.</param>
+    /// <returns>Rechazar si el usuario cierra el diálogo; aceptar, con o sin recordarla, si la acepta.</returns>
+    private HostKeyDecision PreguntarPorLaHuella(string host, string fingerprint, string? conocida)
+    {
+        var ventana = new HostKeyWindow(host, fingerprint, conocida)
         {
-            return resuelta.Decision;
+            Owner = Window.GetWindow(this),
+        };
+
+        if (ventana.ShowDialog() != true)
+        {
+            return HostKeyDecision.Reject;
         }
 
-        return Dispatcher.Invoke<HostKeyDecision>(() =>
-        {
-            var ventana = new HostKeyWindow(host, fingerprint, known)
-            {
-                Owner = Window.GetWindow(this),
-            };
-
-            if (ventana.ShowDialog() != true)
-            {
-                _huellaResuelta = (fingerprint, HostKeyDecision.Reject);
-                return HostKeyDecision.Reject;
-            }
-
-            var decision = ventana.Recordar
-                ? HostKeyDecision.AcceptAndRemember
-                : HostKeyDecision.Accept;
-
-            _huellaResuelta = (fingerprint, decision);
-            return decision;
-        });
+        return ventana.Recordar
+            ? HostKeyDecision.AcceptAndRemember
+            : HostKeyDecision.Accept;
     }
 
     private void ConectarRdp(
@@ -848,9 +922,16 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
             efectivo.ResolvedComoRemoteApp);
 
         _peticionRdp = peticion;
-        _rdp = new RdpSession(peticion);
-        _rdp.StateChanged += (_, cambio) =>
-            Dispatcher.Invoke(() => AlCambiarEstadoRdp(cambio, inicio));
+        var sesionRdp = new RdpSession(peticion);
+        _rdp = sesionRdp;
+
+        sesionRdp.StateChanged += (_, cambio) => Dispatcher.Invoke(() =>
+        {
+            if (ReferenceEquals(sesionRdp, _rdp))
+            {
+                AlCambiarEstadoRdp(cambio, inicio);
+            }
+        });
 
         if (_rdp.CrearControl(_credencial) is not { } control)
         {
@@ -1165,6 +1246,9 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
             ToolTip = ayuda,
             Content = dibujo,
         };
+
+        System.Windows.Automation.AutomationProperties.SetName(boton, ayuda);
+        ToolTipService.SetInitialShowDelay(boton, PanelInventario.DemoraDeLaAyuda);
 
         boton.Click += (_, _) => accion();
         _accionesSesion.Children.Add(boton);
@@ -1491,7 +1575,34 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
     private void CambiarEstado(SessionState estado, SessionFailure? fallo)
     {
         State = estado;
+        UltimoFallo = fallo;
+        MostrarElProgreso(estado == SessionState.Connecting);
         StateChanged?.Invoke(this, new SessionStateChanged(estado, fallo));
+    }
+
+    /// <summary>Muestra u oculta el indicador de progreso del aviso, y lo anima sólo mientras se ve.</summary>
+    /// <param name="visible">Verdadero mientras la sesión está conectando.</param>
+    private void MostrarElProgreso(bool visible)
+    {
+        _progreso.IsIndeterminate = visible;
+        _progreso.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Deja el terminal a la vista, sin entrada, y muestra en una franja el motivo del corte con el botón para reintentar.</summary>
+    /// <param name="fallo">El motivo del corte, o null si la sesión no lo informó.</param>
+    private void MostrarCaida(SessionFailure? fallo)
+    {
+        _terminalConservado = true;
+        _textoDeCaida.Text = Services.TerminalDeSesionCaida.TextoDeLaFranja(fallo);
+        _franjaDeCaida.Visibility = Visibility.Visible;
+        _aviso.Visibility = Visibility.Collapsed;
+        _marcoSesion.Visibility = Visibility.Visible;
+        MostrarElProgreso(false);
+
+        _root.Logger.ConnectionFailed(
+            ConnectionId,
+            fallo?.Reason ?? SessionFailureReason.Other,
+            fallo?.TechnicalDetail);
     }
 
     private void MostrarError(SessionFailure? fallo)
@@ -1499,6 +1610,7 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         _marcoSesion.Visibility = Visibility.Collapsed;
         _aviso.Visibility = Visibility.Visible;
         _reintentar.Visibility = Visibility.Visible;
+        MostrarElProgreso(false);
 
         _mensaje.Text = fallo is null
             ? "No se pudo conectar."
@@ -1555,7 +1667,11 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
         Aislar(LimpiarContraseñaInteractivaPendiente);
 
         Aislar(() => _panelEstado?.Detener());
-        Aislar(() => _rdp?.Dispose());
+        Aislar(() => _panelProcesos?.Detener());
+
+        var rdpDeLaVista = _rdp;
+        _rdp = null;
+        Aislar(() => rdpDeLaVista?.Dispose());
         Aislar(() => _contenedorRdp?.Dispose());
 
         Aislar(() =>
@@ -1574,11 +1690,14 @@ public partial class SessionView : UserControl, IHostKeyVerifier, IDisposable
             }
         });
 
+        var sshDeLaVista = _ssh;
+        _ssh = null;
+
         Aislar(() =>
         {
-            if (_ssh is { } ssh)
+            if (sshDeLaVista is not null)
             {
-                _ = ssh.DisposeAsync();
+                _ = sshDeLaVista.DisposeAsync();
             }
         });
 

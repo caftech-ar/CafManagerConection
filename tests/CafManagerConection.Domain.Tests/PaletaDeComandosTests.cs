@@ -202,4 +202,83 @@ public sealed class PaletaDeComandosTests
     [Fact]
     public void Quitar_algo_que_no_esta_no_es_un_error() =>
         Assert.False(new PaletaDeComandos().Quitar(Guid.NewGuid()));
+
+    [Theory]
+    [InlineData(1, 3, AccionDeEnter.Ejecutar)]
+    [InlineData(0, 1, AccionDeEnter.Ejecutar)]
+    [InlineData(-1, 3, AccionDeEnter.ElegirPrimero)]
+    [InlineData(-1, 1, AccionDeEnter.ElegirPrimero)]
+    [InlineData(-1, 0, AccionDeEnter.Nada)]
+    [InlineData(0, 0, AccionDeEnter.Nada)]
+    public void Enter_ejecuta_lo_elegido_y_sin_eleccion_solo_elige(
+        int elegido, int visibles, AccionDeEnter esperada) =>
+        Assert.Equal(esperada, PaletaDeComandos.AccionParaEnter(elegido, visibles));
+
+    [Theory]
+    [InlineData(-1, 3, 1, 0)]
+    [InlineData(-1, 3, -1, 2)]
+    [InlineData(0, 3, 1, 1)]
+    [InlineData(1, 3, 1, 2)]
+    [InlineData(2, 3, 1, 2)]
+    [InlineData(0, 3, -1, 0)]
+    [InlineData(2, 3, -1, 1)]
+    [InlineData(-1, 0, 1, -1)]
+    [InlineData(0, 0, -1, -1)]
+    public void Las_flechas_mueven_la_eleccion_sin_dar_la_vuelta(
+        int elegido, int visibles, int paso, int esperado) =>
+        Assert.Equal(esperado, PaletaDeComandos.IndiceTrasMover(elegido, visibles, paso));
+
+    [Fact]
+    public void Un_comando_nuevo_vacio_no_tiene_cambios_sin_guardar() =>
+        Assert.False(PaletaDeComandos.HayCambiosSinGuardar(null, "  ", string.Empty, false));
+
+    [Theory]
+    [InlineData("Discos", "")]
+    [InlineData("", "df -h")]
+    public void Un_comando_nuevo_a_medio_escribir_tiene_cambios_sin_guardar(string nombre, string comando) =>
+        Assert.True(PaletaDeComandos.HayCambiosSinGuardar(null, nombre, comando, false));
+
+    [Fact]
+    public void Lo_guardado_sin_tocar_no_tiene_cambios_sin_guardar()
+    {
+        var guardado = Cmd("Discos", "df -h", Servidor);
+
+        Assert.False(PaletaDeComandos.HayCambiosSinGuardar(guardado, "Discos", "df -h", true));
+    }
+
+    [Fact]
+    public void Los_espacios_de_los_bordes_no_cuentan_como_cambio()
+    {
+        var guardado = Cmd("Discos", "df -h");
+
+        Assert.False(PaletaDeComandos.HayCambiosSinGuardar(guardado, "  Discos ", " df -h\r\n", false));
+    }
+
+    [Fact]
+    public void Un_salto_de_linea_de_Windows_no_cuenta_como_cambio()
+    {
+        var guardado = Cmd("Discos", "df -h\ndu -sh *");
+
+        Assert.False(PaletaDeComandos.HayCambiosSinGuardar(guardado, "Discos", "df -h\r\ndu -sh *", false));
+    }
+
+    [Theory]
+    [InlineData("Discos libres", "df -h", false)]
+    [InlineData("Discos", "df -hT", false)]
+    [InlineData("Discos", "df -h", true)]
+    public void Cambiar_nombre_comando_o_alcance_es_un_cambio_sin_guardar(
+        string nombre, string comando, bool soloEstaConexion)
+    {
+        var guardado = Cmd("Discos", "df -h");
+
+        Assert.True(PaletaDeComandos.HayCambiosSinGuardar(guardado, nombre, comando, soloEstaConexion));
+    }
+
+    [Fact]
+    public void Dejar_de_ser_solo_de_un_servidor_es_un_cambio_sin_guardar()
+    {
+        var guardado = Cmd("Discos", "df -h", Servidor);
+
+        Assert.True(PaletaDeComandos.HayCambiosSinGuardar(guardado, "Discos", "df -h", false));
+    }
 }

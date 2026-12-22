@@ -16,7 +16,7 @@
 
     <!-- La version vive aca y en ningun otro lado: installer/CafManagerConection.nsi la lee del
          ejecutable publicado, y .github/workflows/release.yml la compara contra la etiqueta. -->
-    <Version>0.3.0</Version>
+    <Version>0.3.1</Version>
   </PropertyGroup>
 
   <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">

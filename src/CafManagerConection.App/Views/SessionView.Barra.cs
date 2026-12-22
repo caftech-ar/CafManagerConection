@@ -20,6 +20,9 @@ public partial class SessionView
     /// <summary>Cuánto sigue a la vista la barra después de que el puntero sale de ella y de la franja.</summary>
     private const long PermanenciaDeLaBarraMs = 2000;
 
+    /// <summary>Lo que se escribe en la sesión para pasar a root.</summary>
+    private const string ComandoDeElevacion = "sudo -i";
+
     private readonly DispatcherTimer _vigiaDelPuntero = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private long _punteroCercaEnMs;
     private Rect _sesionAlAbrirLaBarra;
@@ -101,6 +104,7 @@ public partial class SessionView
         _barraSesion.Visibility = Visibility.Visible;
     }
 
+    /// <summary>Arma los botones de la barra: primero los inocuos y, tras un separador, los que cortan la sesión o escriben en el servidor.</summary>
     private void Armar()
     {
         Agregar(IconosDeLaInterfaz.CopiarTodo, "Copiar toda la sesión al portapapeles", CopiarTodo);
@@ -111,22 +115,38 @@ public partial class SessionView
             "Restablecer el terminal, como el comando reset — no toca la conexión",
             RestablecerTerminal);
 
-        Agregar(IconosDeLaInterfaz.Reconectar, "Reconectar: cierra la conexión y la vuelve a abrir",
-            Reconectar);
-
-        Agregar(IconosDeLaInterfaz.Elevar, "Elevar a root con sudo -i", ElevarShell);
-
-        Agregar(
-            IconosDeLaInterfaz.Elevar,
-            "Volver a pedir la contraseña de sudo para los paneles del servidor",
-            ReabrirElPedidoDeSudo);
-
         Agregar(
             IconosDeLaInterfaz.Paleta,
             "Comandos guardados (Ctrl+Shift+P)",
             AbrirPaleta);
 
         AgregarHerramientasExternas();
+        AgregarSeparador();
+
+        Agregar(IconosDeLaInterfaz.Reconectar, "Reconectar: cierra la conexión y la vuelve a abrir",
+            Reconectar);
+
+        Agregar(IconosDeLaInterfaz.Elevar, "Elevar a root con sudo -i", ElevarShell);
+
+        Agregar(
+            IconosDeLaInterfaz.ContrasenaDeSudo,
+            "Volver a pedir la contraseña de sudo para los paneles del servidor",
+            ReabrirElPedidoDeSudo);
+    }
+
+    /// <summary>Agrega a la barra una línea vertical fina que separa dos grupos de botones.</summary>
+    private void AgregarSeparador()
+    {
+        var separador = new Border
+        {
+            Width = 1,
+            Height = 14,
+            Margin = new Thickness(4, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        separador.SetResourceReference(Border.BackgroundProperty, "BordeConsola");
+        _accionesSesion.Children.Add(separador);
     }
 
     /// <summary>Un botón por herramienta externa instalada.</summary>
@@ -203,6 +223,22 @@ public partial class SessionView
         Informar(ejecutar ? "Comando enviado" : "Comando escrito en el prompt");
     }
 
+    /// <summary>Manda un texto al prompt de la sesión y, cuando la ventana que lo pidió termina de cerrarse, deja el foco en el terminal para que se revise y se ejecute.</summary>
+    /// <param name="texto">Lo que se escribe.</param>
+    /// <param name="ejecutar">Si además se aprieta Enter.</param>
+    private void EscribirEnElPrompt(string texto, bool ejecutar)
+    {
+        MandarComando(texto, ejecutar);
+
+        Dispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.ApplicationIdle,
+            new Action(() => _terminal?.Focus()));
+    }
+
+    /// <summary>Suma a la barra un botón de icono con su ayuda, que también es su nombre accesible.</summary>
+    /// <param name="icono">La clave del icono en <see cref="IconosDeLaInterfaz"/>.</param>
+    /// <param name="ayuda">El texto de ayuda del botón.</param>
+    /// <param name="accion">Lo que hace al tocarlo.</param>
     private void Agregar(string icono, string ayuda, Action accion)
     {
         var boton = new Button
@@ -218,6 +254,9 @@ public partial class SessionView
                 Pincel = new SolidColorBrush(Color.FromRgb(0xD4, 0xD4, 0xD8)),
             },
         };
+
+        System.Windows.Automation.AutomationProperties.SetName(boton, ayuda);
+        ToolTipService.SetInitialShowDelay(boton, Panels.PanelInventario.DemoraDeLaAyuda);
 
         boton.Click += (_, _) => accion();
         _accionesSesion.Children.Add(boton);
@@ -301,18 +340,23 @@ public partial class SessionView
         Informar("Terminal restablecido");
     }
 
-    private void Reconectar()
+    /// <summary>Pide confirmar sobre la ventana que contiene la vista y, si el usuario acepta, reconecta la sesión.</summary>
+    public void Reconectar()
     {
-        if (Window.GetWindow(this) is not { } ventana)
+        if (Window.GetWindow(this) is { } ventana)
         {
-            return;
+            Reconectar(ventana);
         }
+    }
 
+    /// <summary>Pide confirmar sobre la ventana dada y, si el usuario acepta, cierra la conexión de la sesión y la vuelve a abrir, sea SSH o RDP.</summary>
+    /// <param name="dueno">Ventana dueña de la confirmación.</param>
+    public void Reconectar(Window dueno)
+    {
         var confirmado = Services.Dialogos.Confirmar(
-            ventana,
+            dueno,
             "¿Reconectar la sesión?",
-            "Se cierra la conexión con el servidor y se abre de nuevo. Lo que esté corriendo en "
-            + "esta sesión se corta, y el contenido del terminal se pierde.",
+            TextoDeReconexion(_registro.Connection.Protocol),
             "Reconectar");
 
         if (confirmado)
@@ -321,6 +365,17 @@ public partial class SessionView
         }
     }
 
+    /// <summary>Arma el aviso de la confirmación de reconectar, sin hablar del terminal cuando la sesión es de escritorio remoto.</summary>
+    /// <param name="protocolo">Protocolo de la sesión que se reconecta.</param>
+    /// <returns>El texto de la confirmación.</returns>
+    public static string TextoDeReconexion(Domain.Connections.Protocol protocolo) =>
+        protocolo == Domain.Connections.Protocol.Rdp
+            ? "Se cierra la conexión con el escritorio remoto y se abre de nuevo. "
+              + "Lo que no tengas guardado en esa sesión puede perderse."
+            : "Se cierra la conexión con el servidor y se abre de nuevo. Lo que esté corriendo en "
+              + "esta sesión se corta, y el contenido del terminal se pierde.";
+
+    /// <summary>Si el usuario confirma, escribe en la sesión el comando que eleva el shell a root.</summary>
     private void ElevarShell()
     {
         if (_ssh is null || State != Domain.Sessions.SessionState.Connected)
@@ -329,10 +384,32 @@ public partial class SessionView
             return;
         }
 
-        _ssh.Send(Encoding.UTF8.GetBytes("sudo -i\r"));
-        _root.Logger.PlatformActionPerformed(ConnectionId, "sudo -i");
-        Informar("Enviado «sudo -i»");
+        if (!ConfirmarElevacion())
+        {
+            return;
+        }
+
+        if (_ssh is not { } ssh || State != Domain.Sessions.SessionState.Connected)
+        {
+            Informar("La sesión ya no está conectada");
+            return;
+        }
+
+        ssh.Send(Encoding.UTF8.GetBytes(ComandoDeElevacion + "\r"));
+        _root.Logger.PlatformActionPerformed(ConnectionId, ComandoDeElevacion);
+        Informar($"Enviado «{ComandoDeElevacion}»");
     }
+
+    /// <summary>Muestra el comando que se va a escribir en la sesión y pregunta si se envía.</summary>
+    /// <returns><c>true</c> si el usuario confirmó; <c>false</c> si canceló o no hay ventana donde preguntar.</returns>
+    private bool ConfirmarElevacion() =>
+        Window.GetWindow(this) is { } ventana
+        && Services.Dialogos.Confirmar(
+            ventana,
+            "¿Elevar a root?",
+            $"Se escribe «{ComandoDeElevacion}» y Enter en la sesión, sea lo que sea que haya en "
+            + "pantalla: un editor o un intérprete abierto lo recibiría como texto.",
+            "Elevar");
 
     /// <summary>Habilita un pedido más de la contraseña de sudo, que si no se pide una sola vez por sesión.</summary>
     private void ReabrirElPedidoDeSudo()

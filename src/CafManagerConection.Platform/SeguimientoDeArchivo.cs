@@ -7,8 +7,12 @@ namespace CafManagerConection.Platform;
 /// <summary>Un archivo que un visor declara estar siguiendo, con la fecha de su último cambio.</summary>
 public sealed record ArchivoSeguido(string Ruta, DateTimeOffset? Cambiado, string? Falla = null)
 {
+    /// <summary>Cuándo cambió el archivo, dicho como lo diría una persona, tomando la hora actual.</summary>
     public string Cambio() => Cambio(DateTimeOffset.Now);
 
+    /// <summary>Cuándo cambió el archivo, dicho como lo diría una persona.</summary>
+    /// <param name="ahora">La hora contra la que se mide.</param>
+    /// <returns>La falla si el servidor no pudo leerlo, «sin fecha» si no se conoce, o cuánto pasó.</returns>
     public string Cambio(DateTimeOffset ahora)
     {
         if (Falla is { Length: > 0 } falla)
@@ -25,17 +29,24 @@ public sealed record ArchivoSeguido(string Ruta, DateTimeOffset? Cambiado, strin
     }
 }
 
+/// <summary>La clase de un aviso del seguimiento de un archivo.</summary>
 public enum ClaseDeAviso
 {
+    /// <summary>El archivo rotó y se sigue el nuevo.</summary>
     Rotacion,
+    /// <summary>El archivo no se puede leer.</summary>
     Inaccesible,
 }
 
+/// <summary>Un aviso que <c>tail</c> imprime sobre el archivo que se sigue.</summary>
+/// <param name="Clase">De qué clase es el aviso.</param>
+/// <param name="Texto">El texto para mostrar.</param>
 public sealed record AvisoDeSeguimiento(ClaseDeAviso Clase, string Texto);
 
 /// <summary>Arma los comandos que siguen un archivo de registro y lee lo que el servidor contesta.</summary>
 public static class SeguimientoDeArchivo
 {
+    /// <summary>Cuántas líneas finales se piden al empezar a seguir un archivo.</summary>
     public const int LineasIniciales = 200;
 
     /// <summary>El máximo de PID de Linux, <c>/proc/sys/kernel/pid_max</c>, es 4194304.</summary>
@@ -50,6 +61,10 @@ public static class SeguimientoDeArchivo
     /// <summary>Cuánto pasó desde un cambio, dicho como lo diría una persona; con más de un día, la fecha.</summary>
     public static string Hace(DateTimeOffset cuando) => Hace(cuando, DateTimeOffset.Now);
 
+    /// <summary>Cuánto pasó desde un cambio, dicho como lo diría una persona.</summary>
+    /// <param name="cuando">El momento del cambio.</param>
+    /// <param name="ahora">La hora contra la que se mide.</param>
+    /// <returns>Segundos, minutos u horas si pasó menos de un día; con más, la fecha.</returns>
     public static string Hace(DateTimeOffset cuando, DateTimeOffset ahora)
     {
         var paso = ahora - cuando;
@@ -64,6 +79,9 @@ public static class SeguimientoDeArchivo
         };
     }
 
+    /// <summary>Si una ruta se puede pasar al servidor.</summary>
+    /// <param name="ruta">La ruta a revisar.</param>
+    /// <returns>Verdadero si es absoluta, de hasta 4096 caracteres y sin caracteres de control.</returns>
     public static bool RutaAceptable(string? ruta)
     {
         if (ruta is null || ruta.Length is 0 or > 4096 || ruta[0] != '/')
@@ -99,6 +117,9 @@ public static class SeguimientoDeArchivo
         return $"LC_ALL=C tail -n {Positivo(lineas)} -F -- {citadas} 2>&1";
     }
 
+    /// <summary>El comando que lee la fecha de último cambio de varios archivos.</summary>
+    /// <param name="rutas">Las rutas; las que no son aceptables se omiten.</param>
+    /// <returns>El comando; vacío si ninguna ruta es aceptable.</returns>
     public static string ComandoDeFechas(IReadOnlyList<string> rutas)
     {
         var aceptables = rutas.Where(RutaAceptable).Select(Citar).ToList();
@@ -108,6 +129,10 @@ public static class SeguimientoDeArchivo
             : $"LC_ALL=C stat -c '%Y|%n' -- {string.Join(' ', aceptables)} 2>&1";
     }
 
+    /// <summary>Relaciona cada ruta con su fecha de cambio a partir de la salida de <c>stat</c>.</summary>
+    /// <param name="rutas">Las rutas consultadas.</param>
+    /// <param name="salida">La salida del comando.</param>
+    /// <returns>Un elemento por ruta, en el mismo orden; con el motivo si el servidor no la pudo leer.</returns>
     public static IReadOnlyList<ArchivoSeguido> LeerFechas(
         IReadOnlyList<string> rutas, string? salida)
     {
@@ -151,6 +176,10 @@ public static class SeguimientoDeArchivo
             .ToList();
     }
 
+    /// <summary>El comando que muestra a dónde apuntan la salida y el error de un proceso.</summary>
+    /// <param name="pid">El identificador del proceso.</param>
+    /// <returns>El comando listo para ejecutar.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">El identificador no es uno que pueda tener un proceso.</exception>
     public static string ComandoDeRegistrosAbiertos(int pid)
     {
         if (pid is < 1 or > PidMaximo)
@@ -185,6 +214,9 @@ public static class SeguimientoDeArchivo
         return rutas;
     }
 
+    /// <summary>El identificador de proceso que figura en el detalle de supervisord.</summary>
+    /// <param name="detalle">El detalle, como <c>pid 80621, uptime 77 days, 22:02:44</c>.</param>
+    /// <returns>El identificador; null si el detalle no lo trae o está fuera de rango.</returns>
     public static int? PidDeSupervisor(string? detalle)
     {
         if (detalle is null)

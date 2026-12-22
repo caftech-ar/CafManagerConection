@@ -52,6 +52,8 @@ public partial class MainWindow : Window, ISessionHost
     private Domain.Settings.VersionDeAplicacion? _versionDisponible;
     private Infrastructure.Database.AjustesDeActualizacion _ajustesDeActualizacion = new();
 
+    /// <summary>Arma la ventana principal y engancha el gestor de sesiones, los relojes y el teclado.</summary>
+    /// <param name="root">Raíz de composición con los servicios de la aplicación.</param>
     public MainWindow(CompositionRoot root)
     {
         _root = root;
@@ -80,6 +82,8 @@ public partial class MainWindow : Window, ISessionHost
         _relojTransferencia.Tick += (_, _) => MostrarTransferencia();
         _relojTransferencia.Start();
 
+        _sesiones.SelectionChanged += AlTraerLaActivaALaVista;
+
         _root.Sessions.Changed += (_, _) => Dispatcher.Invoke(() =>
         {
             _sesionesAbiertas.Text = _root.Sessions.Resumen;
@@ -90,6 +94,15 @@ public partial class MainWindow : Window, ISessionHost
         Loaded += async (_, _) => await AlCargarAsync().ConfigureAwait(true);
         Closing += AlCerrar;
         PreviewKeyDown += AlPresionarTecla;
+
+        Temas.TemaAplicado += AlAplicarElTema;
+        Temas.EscucharACambiosDeWindows();
+
+        Closed += (_, _) =>
+        {
+            Temas.TemaAplicado -= AlAplicarElTema;
+            Temas.DejarDeEscucharACambiosDeWindows();
+        };
     }
 
     private async Task AlCargarAsync()
@@ -203,6 +216,11 @@ public partial class MainWindow : Window, ISessionHost
         };
 
         _sesiones.Template = (ControlTemplate)FindResource(clave);
+
+        if (_sesiones.SelectedItem is TabItem activa)
+        {
+            TraerALaVista(activa);
+        }
     }
 
     /// <summary>Llena el menú de sobra con las sesiones abiertas al desplegarlo; elegir una la activa.</summary>
@@ -242,9 +260,15 @@ public partial class MainWindow : Window, ISessionHost
         Temas.Aplicar(preferencia);
 
         Temas.AplicarColoresDeIconos(colores);
+    }
 
-        _botonTema.Content = Temas.Glifo(preferencia);
+    /// <summary>Repinta el árbol, el logo y el botón del tema cuando se aplica un tema, venga el cambio del lateral, de Preferencias o de Windows.</summary>
+    private void AlAplicarElTema()
+    {
+        RepintarIconos();
         AjustarLogoAlTema();
+        _botonTema.Content = Temas.Glifo(Temas.Actual);
+        _botonTema.ToolTip = Temas.Ayuda(Temas.Actual, Temas.EsOscuro);
     }
 
     // El logo azul marino sobre el fondo oscuro da 1,09 a 1 de contraste; el mínimo legible es 3 a 1.
@@ -295,10 +319,6 @@ public partial class MainWindow : Window, ISessionHost
         var siguiente = Temas.Siguiente();
 
         Temas.Aplicar(siguiente);
-        RepintarIconos();
-        AjustarLogoAlTema();
-
-        _botonTema.Content = Temas.Glifo(siguiente);
         _estado.Text = Temas.Nombre(siguiente);
 
         await _root.AppSettings.SetThemeAsync(siguiente).ConfigureAwait(true);
@@ -317,11 +337,7 @@ public partial class MainWindow : Window, ISessionHost
 
         _filtroRapido = _filtroRapido.Alternar(apretado);
 
-        // Uno a la vez: se marca el que quedo y se desmarcan los otros dos, incluido el que se
-        // acaba de apretar cuando lo que hizo fue apagarse.
-        _filtroFavoritas.IsChecked = _filtroRapido == FiltroDelArbol.Favoritas;
-        _filtroSsh.IsChecked = _filtroRapido == FiltroDelArbol.Ssh;
-        _filtroRdp.IsChecked = _filtroRapido == FiltroDelArbol.Rdp;
+        MarcarLosFiltrosRapidos();
 
         _ = RefrescarArbolAsync(_busqueda.Text);
     }
@@ -344,14 +360,11 @@ public partial class MainWindow : Window, ISessionHost
 
         var buscando = !string.IsNullOrWhiteSpace(filtro);
 
-        var abiertas = _raiz
-            .SelectMany(n => n.Recorrer())
-            .Where(n => n.Expandido)
-            .Select(n => n.Id)
-            .ToHashSet();
+        var filtrando = HayFiltro(filtro, _filtroRapido);
+        var abiertasEnPantalla = _arbolCargado ? IdsExpandidos(_raiz) : null;
 
         var seleccionado = (_arbol.SelectedItem as NodoArbol)?.Id;
-        var primeraCarga = _raiz.Count == 0;
+        var primeraCarga = !_arbolCargado;
 
         _raiz.Clear();
 
@@ -370,7 +383,7 @@ public partial class MainWindow : Window, ISessionHost
 
         // Con un filtro puesto, una carpeta que quedo sin nada adentro es ruido: el usuario pidio
         // ver sus favoritas, no las carpetas donde no tiene ninguna.
-        var escondeVacias = _filtroRapido.Activo() || buscando;
+        var escondeVacias = filtrando;
 
         foreach (var nodo in Construir(porPadre, conexiones, presentes, null, escondeVacias))
         {
@@ -388,6 +401,14 @@ public partial class MainWindow : Window, ISessionHost
         }
 
 
+        var (abiertas, guardadas) = ResolverCarpetasAbiertas(
+            _abiertasDelArbolCompleto,
+            abiertasEnPantalla ?? AbiertasAlArrancar(_estadoGuardado, _raiz),
+            filtrando);
+
+        _abiertasDelArbolCompleto = guardadas;
+        _arbolCargado = true;
+
         foreach (var nodo in _raiz.SelectMany(n => n.Recorrer()))
         {
             if (nodo.EsCarpeta)
@@ -395,11 +416,7 @@ public partial class MainWindow : Window, ISessionHost
                 nodo.EtiquetaPropia = etiquetasDeCarpetas.GetValueOrDefault(nodo.Id);
             }
 
-            nodo.Expandido = buscando
-                             || abiertas.Contains(nodo.Id)
-                             || (primeraCarga && _estadoGuardado is { } guardado
-                                 && guardado.CarpetasAbiertas.Contains(nodo.Id))
-                             || (primeraCarga && _estadoGuardado is null && nodo.Padre is null);
+            nodo.Expandido = filtrando || abiertas.Contains(nodo.Id);
 
             if (nodo.Id == seleccionado
                 || (primeraCarga && seleccionado is null
@@ -411,20 +428,15 @@ public partial class MainWindow : Window, ISessionHost
 
         MarcarSesionesVivas();
 
-        // El motivo importa: un arbol vacio por el filtro se lee igual que uno vacio por haber
-        // perdido las conexiones, y son dos sustos muy distintos.
-        var porElFiltro = _filtroRapido.Descripcion();
+        _contador.Text = TextoDelContador(conexiones.Count, buscando, _filtroRapido.Descripcion());
+        ActualizarElVacioDelArbol(filtrando);
 
-        _contador.Text = conexiones.Count switch
+        if (!filtrando)
         {
-            0 when buscando => "Sin resultados",
-            0 when porElFiltro.Length > 0 => $"Ninguna con el filtro: {porElFiltro}",
-            0 => "Sin conexiones guardadas",
-            1 when porElFiltro.Length > 0 => $"1 conexión · {porElFiltro}",
-            1 => "1 conexión",
-            var n when porElFiltro.Length > 0 => $"{n} conexiones · {porElFiltro}",
-            var n => $"{n} conexiones",
-        };
+            _hayConexiones = conexiones.Count > 0;
+        }
+
+        _vacio.Text = TextoDelPanelVacio(_hayConexiones);
     }
 
     /// <summary>La etiqueta propia de cada carpeta que tenga una: la carpeta guarda el identificador y el árbol muestra el código.</summary>
@@ -460,14 +472,10 @@ public partial class MainWindow : Window, ISessionHost
     }
 
     /// <summary>Qué carpetas están desplegadas y qué fila elegida, ahora mismo.</summary>
-    private EstadoDelArbol EstadoActualDelArbol()
-    {
-        var todos = _raiz.SelectMany(n => n.Recorrer()).ToList();
-
-        return new EstadoDelArbol(
-            [.. todos.Where(n => n.EsCarpeta && n.Expandido).Select(n => n.Id)],
+    private EstadoDelArbol EstadoActualDelArbol() =>
+        new(
+            CarpetasAbiertasAlCerrar(_abiertasDelArbolCompleto, _raiz, _resumenes.ContainsKey),
             (_arbol.SelectedItem as NodoArbol)?.Id);
-    }
 
     private static SessionState Predominante(IReadOnlyCollection<SessionState> estados)
     {
@@ -649,6 +657,9 @@ public partial class MainWindow : Window, ISessionHost
     /// <summary>Título de cada pestaña, para el menú de sobra del modo con desplegable.</summary>
     private readonly Dictionary<TabItem, string> _titulosDePestana = [];
 
+    /// <summary>Ancho máximo del texto de una pestaña con título del servidor; más allá se recorta con puntos suspensivos.</summary>
+    private const double AnchoMaximoDeLaEtiquetaDePestana = 320;
+
     /// <summary>Construye la pestaña de una sesión y la muestra, sin conectarla.</summary>
     ISessionSurface ISessionHost.Create(Guid sessionId, ConnectionRecord connection)
     {
@@ -661,7 +672,17 @@ public partial class MainWindow : Window, ISessionHost
         pestana.Header = CabeceraDePestana(nombre, SessionState.Connecting, pestana);
 
         vista.PidioConsola += (_, _) => AlternarConsola();
-        vista.Informo += (_, mensaje) => _estado.Text = mensaje;
+        vista.PidioCambiarDePestana += (_, desplazamiento) => CambiarDePestana(desplazamiento);
+        vista.Informo += (_, mensaje) =>
+        {
+            if (ReferenceEquals(_sesiones.SelectedItem, pestana))
+            {
+                _estado.Text = mensaje;
+            }
+        };
+
+        vista.TituloRemotoCambiado += (_, _) =>
+            pestana.Header = CabeceraDePestana(nombre, vista.State, pestana);
 
         vista.StateChanged += (_, cambio) =>
         {
@@ -744,20 +765,33 @@ public partial class MainWindow : Window, ISessionHost
 
         fila.ContextMenu = MenuDePestana(pestana);
 
-        fila.Children.Add(new System.Windows.Shapes.Ellipse
+        var punto = new System.Windows.Shapes.Ellipse
         {
             Width = 7,
             Height = 7,
             Margin = new Thickness(0, 0, 7, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Fill = (System.Windows.Media.Brush)new Themes.ColorDeEstado()
-                .Convert(estado, typeof(object), null, System.Globalization.CultureInfo.CurrentCulture),
-        });
+        };
+
+        punto.SetResourceReference(
+            System.Windows.Shapes.Shape.FillProperty, Themes.ColorDeEstado.ClaveDelPincel(estado));
+
+        fila.Children.Add(punto);
+
+        var remoto = estado == SessionState.Connected && pestana.Content is SessionView vista
+            ? vista.TituloRemoto
+            : string.Empty;
+
+        var etiqueta = remoto.Length > 0 ? $"{titulo} — {remoto}" : titulo;
 
         fila.Children.Add(new TextBlock
         {
-            Text = esRapida ? $"⚡ {titulo}" : titulo,
-            ToolTip = esRapida ? "Conexión rápida: no está guardada en el árbol" : null,
+            Text = esRapida ? $"⚡ {etiqueta}" : etiqueta,
+            ToolTip = remoto.Length > 0
+                ? etiqueta
+                : esRapida ? "Conexión rápida: no está guardada en el árbol" : null,
+            MaxWidth = remoto.Length > 0 ? AnchoMaximoDeLaEtiquetaDePestana : double.PositiveInfinity,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         });
 
@@ -771,12 +805,14 @@ public partial class MainWindow : Window, ISessionHost
             FontSize = 10,
             Margin = new Thickness(8, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            ToolTip = "Cerrar sesión (Ctrl+W)",
+            ToolTip = "Cerrar sesión (Ctrl+W con el foco fuera de la sesión)",
         };
+
+        System.Windows.Automation.AutomationProperties.SetName(cerrar, "Cerrar sesión");
 
         cerrar.Click += (_, ev) =>
         {
-            CerrarPestana(pestana);
+            PedirCierreDePestana(pestana);
             ev.Handled = true;
         };
 
@@ -791,7 +827,7 @@ public partial class MainWindow : Window, ISessionHost
             return;
         }
 
-        _estado.Text = _sesiones.Items.Count == 0 ? "Listo" : _estado.Text;
+        MostrarEstadoDeLaPestanaElegida();
         ActualizarTitulo();
     }
 
@@ -838,7 +874,17 @@ public partial class MainWindow : Window, ISessionHost
             Services.VersionDeLaAplicacion.Corta);
     }
 
-    /// <summary>Menú de una pestaña: cerrar esta, las demás, o todas.</summary>
+    /// <summary>Selecciona la pestaña y, ya cargada su vista, pide confirmar y reconecta la sesión.</summary>
+    /// <param name="pestana">Pestaña de la sesión, elegida o no.</param>
+    /// <param name="vista">Vista de la sesión alojada en la pestaña.</param>
+    private void ReconectarPestana(TabItem pestana, SessionView vista)
+    {
+        _sesiones.SelectedItem = pestana;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => vista.Reconectar(this)));
+    }
+
+    /// <summary>Menú de una pestaña: duplicar y reconectar si es una sesión, y cerrar esta, las demás o todas.</summary>
+    /// <param name="pestana">La pestaña a la que pertenece el menú.</param>
     private ContextMenu MenuDePestana(TabItem pestana)
     {
         var menu = new ContextMenu();
@@ -857,8 +903,14 @@ public partial class MainWindow : Window, ISessionHost
         }
 
         Agregar("Duplicar esta sesión", () => DuplicarSesion(pestana));
+
+        if (pestana.Content is SessionView vista)
+        {
+            Agregar("Reconectar", () => ReconectarPestana(pestana, vista));
+        }
+
         menu.Items.Add(new Separator());
-        Agregar("Cerrar", () => CerrarPestana(pestana));
+        Agregar("Cerrar", () => PedirCierreDePestana(pestana));
         Agregar("Cerrar las demás", () => CerrarOtrasPestanas(pestana));
         menu.Items.Add(new Separator());
         Agregar("Cerrar todas", () => CerrarTodasLasPestanas());
@@ -938,6 +990,22 @@ public partial class MainWindow : Window, ISessionHost
                 ? "Se van a cerrar 2 sesiones abiertas."
                 : $"Se van a cerrar {cuantas} sesiones abiertas.",
             "Cerrar");
+
+    /// <summary>Trae a la vista la pestaña que quedó activa, por si hay más pestañas que ancho en la tira.</summary>
+    private void AlTraerLaActivaALaVista(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ReferenceEquals(e.OriginalSource, _sesiones) || _sesiones.SelectedItem is not TabItem activa)
+        {
+            return;
+        }
+
+        TraerALaVista(activa);
+    }
+
+    /// <summary>Desplaza la tira hasta mostrar la pestaña, cuando ya tiene diseño: una pestaña recién agregada todavía no lo tiene.</summary>
+    /// <param name="pestana">La pestaña que tiene que quedar visible.</param>
+    private void TraerALaVista(TabItem pestana) =>
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(pestana.BringIntoView));
 
     /// <summary>La rueda del mouse desplaza el carril de pestañas.</summary>
     private void AlRodarSobrePestanas(object sender, MouseWheelEventArgs e)
@@ -1039,38 +1107,92 @@ public partial class MainWindow : Window, ISessionHost
         }
     }
 
+    /// <summary>Cierra la pestaña que está a la vista por pedido del usuario, con la misma pregunta que el botón de la pestaña.</summary>
     private void CerrarPestanaActual()
     {
         if (_sesiones.SelectedItem is TabItem pestana)
         {
-            CerrarPestana(pestana);
+            PedirCierreDePestana(pestana);
         }
     }
 
-    private void MostrarEstado(ConnectionSummary conexion, SessionStateChanged cambio)
+    /// <summary>Cierra una sola pestaña por pedido del usuario; si es una sesión conectada pregunta antes y no cierra sin el sí.</summary>
+    /// <param name="pestana">La pestaña a cerrar.</param>
+    private void PedirCierreDePestana(TabItem pestana)
     {
-        var destino = string.IsNullOrEmpty(conexion.EffectiveUserName)
-            ? conexion.Host
-            : $"{conexion.EffectiveUserName}@{conexion.Host}";
-
-        _estado.Text = cambio.State switch
+        if (pestana.Content is SessionView vista
+            && CierreRequiereConfirmacion(vista.State)
+            && !Dialogos.Confirmar(
+                this,
+                "Cerrar la sesión",
+                TextoDeConfirmacionDeCierre(vista.Nombre, EsConexionRapida(pestana)),
+                "Cerrar"))
         {
-            SessionState.Connected => $"Conectado · {destino}",
-            SessionState.Connecting => $"Conectando a {destino}…",
-            SessionState.Error => $"Error · {cambio.Failure?.UserMessage ?? "sin detalle"}",
-            _ => $"Desconectado · {destino}",
-        };
+            return;
+        }
 
-        var recurso = cambio.State switch
-        {
-            SessionState.Connected => "EstadoConectado",
-            SessionState.Connecting => "EstadoConectando",
-            SessionState.Error => "EstadoError",
-            _ => "EstadoInactivo",
-        };
+        CerrarPestana(pestana);
+    }
 
+    /// <summary>Si la pestaña sostiene una conexión rápida, que se borra al cerrarla.</summary>
+    /// <param name="pestana">La pestaña a consultar.</param>
+    private bool EsConexionRapida(TabItem pestana) =>
+        ConexionDeLaPestana(pestana) is { } conexionId && _conexionesRapidas.Contains(conexionId);
+
+    /// <summary>Dice si cerrar una sola sesión debe preguntar antes: sólo cuando está conectada.</summary>
+    /// <param name="estado">Estado de la sesión de la pestaña.</param>
+    public static bool CierreRequiereConfirmacion(SessionState estado) =>
+        estado == SessionState.Connected;
+
+    /// <summary>Arma el texto de la pregunta de cierre de una sesión conectada, y avisa si la conexión rápida se borra con ella.</summary>
+    /// <param name="nombre">Nombre de la sesión.</param>
+    /// <param name="esConexionRapida">Si la conexión no está guardada en el árbol y se borra al cerrar.</param>
+    public static string TextoDeConfirmacionDeCierre(string nombre, bool esConexionRapida)
+    {
+        var texto = $"La sesión «{nombre}» está conectada. Si la cerrás, lo que esté corriendo en ella se corta.";
+
+        return esConexionRapida
+            ? texto + " Es una conexión rápida: al cerrarla también se borra."
+            : texto;
+    }
+
+    /// <summary>Pone en la barra de estado el texto y el punto de una sesión.</summary>
+    /// <param name="conexion">La conexión de la sesión.</param>
+    /// <param name="cambio">El estado y el motivo que se muestran.</param>
+    private void MostrarEstado(ConnectionSummary conexion, SessionStateChanged cambio) =>
+        MostrarEstado(
+            Services.EstadoDeLaBarra.Destino(conexion.Host, conexion.EffectiveUserName),
+            cambio.State,
+            cambio.Failure);
+
+    /// <summary>Pone en la barra de estado el texto y el punto de un estado de sesión.</summary>
+    /// <param name="destino">El destino de la sesión, como se lee en la barra.</param>
+    /// <param name="estado">El estado de la sesión.</param>
+    /// <param name="fallo">El motivo del estado, o null si no hubo.</param>
+    private void MostrarEstado(string destino, SessionState estado, SessionFailure? fallo)
+    {
+        var (texto, recurso) = Services.EstadoDeLaBarra.Componer(destino, estado, fallo);
+
+        _estado.Text = texto;
         _puntoEstado.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, recurso);
         _puntoEstado.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Pone en la barra de estado lo de la pestaña elegida: el estado de su sesión, o «Listo» sin punto si es una herramienta o no hay pestañas.</summary>
+    private void MostrarEstadoDeLaPestanaElegida()
+    {
+        if (_sesiones.SelectedItem is TabItem { Content: SessionView vista })
+        {
+            var destino = _resumenes.TryGetValue(vista.ConnectionId, out var resumen)
+                ? Services.EstadoDeLaBarra.Destino(resumen.Host, resumen.EffectiveUserName)
+                : vista.Nombre;
+
+            MostrarEstado(destino, vista.State, vista.UltimoFallo);
+            return;
+        }
+
+        _estado.Text = Services.EstadoDeLaBarra.Listo;
+        _puntoEstado.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>Avisa si el modo de cifrado de los secretos no coincide con que haya clave maestra.</summary>
@@ -1375,7 +1497,7 @@ public partial class MainWindow : Window, ISessionHost
                 break;
 
             case Key.Tab when control && _sesiones.Items.Count > 1:
-                _sesiones.SelectedIndex = (_sesiones.SelectedIndex + 1) % _sesiones.Items.Count;
+                CambiarDePestana(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1);
                 e.Handled = true;
                 break;
 
@@ -1390,6 +1512,25 @@ public partial class MainWindow : Window, ISessionHost
                     : WindowState.Maximized;
                 e.Handled = true;
                 break;
+        }
+    }
+
+    /// <summary>Calcula a qué pestaña se pasa desde la actual, con vuelta al principio o al final.</summary>
+    /// <param name="actual">Índice de la pestaña activa.</param>
+    /// <param name="cantidad">Cuántas pestañas hay.</param>
+    /// <param name="desplazamiento">1 para la siguiente, -1 para la anterior.</param>
+    /// <returns>El índice de la pestaña a activar, o -1 si no hay pestañas.</returns>
+    public static int IndiceDePestanaVecina(int actual, int cantidad, int desplazamiento) =>
+        cantidad <= 0 ? -1 : (((actual + desplazamiento) % cantidad) + cantidad) % cantidad;
+
+    /// <summary>Activa la pestaña siguiente o la anterior a la activa, dando la vuelta en los extremos.</summary>
+    /// <param name="desplazamiento">1 para la siguiente, -1 para la anterior.</param>
+    private void CambiarDePestana(int desplazamiento)
+    {
+        if (_sesiones.Items.Count > 1)
+        {
+            _sesiones.SelectedIndex = IndiceDePestanaVecina(
+                _sesiones.SelectedIndex, _sesiones.Items.Count, desplazamiento);
         }
     }
 
@@ -1438,12 +1579,15 @@ public partial class MainWindow : Window, ISessionHost
     /// <summary>Si el cierre ya guardó lo suyo y esta vez va en serio.</summary>
     private bool _cerrandoDeVerdad;
 
+    /// <summary>Cancela el cierre de inmediato y, tras la confirmación del usuario, guarda el estado y vuelve a pedir el cierre.</summary>
     private async void AlCerrar(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         if (_cerrandoDeVerdad)
         {
             return;
         }
+
+        e.Cancel = true;
 
         var tunelesActivos = 0;
 
@@ -1465,12 +1609,9 @@ public partial class MainWindow : Window, ISessionHost
 
             if (!confirmado)
             {
-                e.Cancel = true;
                 return;
             }
         }
-
-        e.Cancel = true;
 
         try
         {
@@ -1729,6 +1870,8 @@ public partial class MainWindow : Window, ISessionHost
                 .ConfigureAwait(true);
         }
 
+        using var retencionDelInstalador = resultado;
+
         var (mensaje, ejecutar) = Services.MensajesDeDescarga.Interpretar(resultado);
 
 
@@ -1740,6 +1883,7 @@ public partial class MainWindow : Window, ISessionHost
                     resultado.RutaArchivo)
                 { UseShellExecute = true });
 
+                retencionDelInstalador.Dispose();
                 Application.Current.Shutdown();
                 return;
             }

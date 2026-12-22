@@ -22,6 +22,7 @@
             <TextBox x:Name="_buscar" Grid.Column="0"
                      Style="{StaticResource CampoBusqueda}"
                      Tag="Buscar en el texto…"
+                     KeyDown="AlTeclearEnBusqueda"
                      TextChanged="AlBuscar" />
 
             <TextBlock x:Name="_resultado" Grid.Column="1"
@@ -34,6 +35,7 @@
                 <RichTextBox x:Name="_codigo"
                              IsReadOnly="True"
                              IsDocumentEnabled="True"
+                             IsInactiveSelectionHighlightEnabled="True"
                              BorderThickness="0"
                              Background="Transparent"
                              Padding="10"

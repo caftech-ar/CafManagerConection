@@ -46,6 +46,7 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
 
     private SshClient? _client;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private int _cerrado;
 
     public SshCommandRunner(
         SshSessionRequest request,
@@ -82,9 +83,82 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
 
     public Exception? LastError { get; private set; }
 
+    /// <summary>El texto del resultado de un comando pedido a un ejecutor ya cerrado.</summary>
+    internal const string TextoDeSesionCerrada = "La sesión se cerró.";
+
+    /// <summary>El texto del resultado de un comando cuya llamada se canceló.</summary>
+    internal const string TextoDeCancelado = "Cancelado.";
+
+    /// <summary>Indica si el ejecutor ya se cerró.</summary>
+    private bool EstaCerrado => Volatile.Read(ref _cerrado) != 0;
+
+    /// <summary>Toma la puerta de la conexión sin lanzar.</summary>
+    /// <param name="ct">Cancela la espera.</param>
+    /// <returns><c>null</c> si la puerta quedó tomada y hay que liberarla; si no, la excepción que explica por qué no se tomó.</returns>
+    private async Task<Exception?> TomarLaPuertaAsync(CancellationToken ct)
+    {
+        if (EstaCerrado)
+        {
+            return new ObjectDisposedException(nameof(SshCommandRunner));
+        }
+
+        try
+        {
+            await _gate.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex)
+        {
+            return ex;
+        }
+
+        if (!EstaCerrado)
+        {
+            return null;
+        }
+
+        _gate.Release();
+        return new ObjectDisposedException(nameof(SshCommandRunner));
+    }
+
+    /// <summary>El resultado de un comando que no llegó a ejecutarse porque no se pudo tomar la puerta.</summary>
+    /// <param name="motivo">La excepción devuelta por <see cref="TomarLaPuertaAsync"/>.</param>
+    /// <returns>Un resultado de cancelación si la llamada se canceló, o de sesión cerrada.</returns>
+    private static CommandResult SinEjecutar(Exception motivo) =>
+        new(
+            -1,
+            string.Empty,
+            motivo is OperationCanceledException ? TextoDeCancelado : TextoDeSesionCerrada);
+
+    /// <summary>El resultado de un comando que no pudo ejecutarse porque no hay conexión.</summary>
+    /// <param name="ct">El token de la llamada.</param>
+    /// <returns>Sesión cerrada si el ejecutor se cerró, cancelado si la llamada se canceló, y sin conexión en otro caso.</returns>
+    private CommandResult ResultadoSinConexion(CancellationToken ct) =>
+        EstaCerrado
+            ? new CommandResult(-1, string.Empty, TextoDeSesionCerrada)
+            : ct.IsCancellationRequested
+                ? new CommandResult(-1, string.Empty, TextoDeCancelado)
+                : new CommandResult(-1, string.Empty, "No hay conexión con el servidor.");
+
+    /// <summary>El resultado de un comando que se cortó por una excepción de cancelación.</summary>
+    /// <param name="ct">El token de la llamada.</param>
+    /// <param name="timeoutSeconds">El tiempo límite del comando.</param>
+    /// <returns>Cancelado si lo canceló quien llamó, o tiempo agotado si fue el límite.</returns>
+    internal static CommandResult ResultadoDeCorte(CancellationToken ct, int timeoutSeconds) =>
+        ct.IsCancellationRequested
+            ? new CommandResult(-1, string.Empty, TextoDeCancelado)
+            : new CommandResult(
+                -1, string.Empty, $"El comando excedió los {timeoutSeconds} segundos.");
+
+    /// <summary>Abre la conexión de comandos, liberando antes el cliente anterior si había uno caído o fallido.</summary>
+    /// <param name="ct">Cancela la conexión.</param>
+    /// <returns><c>true</c> si quedó conectada; <c>false</c> si falló, se canceló o el ejecutor ya se cerró, con el motivo en <see cref="LastError"/>. Nunca lanza.</returns>
     public async Task<bool> ConnectAsync(CancellationToken ct = default)
     {
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        if (await TomarLaPuertaAsync(ct).ConfigureAwait(false) is { } noTomada)
+        {
+            LastError = noTomada;
+            return false;
+        }
 
         try
         {
@@ -95,20 +169,27 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
 
             LastError = null;
 
+            var anterior = _client;
+            _client = null;
+            SshSession.Liberar(anterior);
+
             var sesion = new SshSession(_request, _verifier);
-            _client = sesion.CreateClientForCommands(_credential);
+            var cliente = sesion.CreateClientForCommands(_credential);
 
             var reloj = Stopwatch.StartNew();
 
             try
             {
-                await Task.Run(() => _client.Connect(), ct).ConfigureAwait(false);
+                await Task.Run(() => cliente.Connect(), ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
+                SshSession.Liberar(cliente);
                 Anotar(TipoDeTraza.Conexion, Apertura(), -1, reloj.Elapsed, string.Empty, ex.Message);
                 throw;
             }
+
+            _client = cliente;
 
             _logger?.WorkCompleted(
                 _request.ConnectionId, RemoteWork.AuxiliaryHandshake, reloj.Elapsed);
@@ -121,7 +202,7 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
                 $"autenticado por {_request.AuthMethod}",
                 string.Empty);
 
-            return _client.IsConnected;
+            return cliente.IsConnected;
         }
         catch (Exception ex)
         {
@@ -135,6 +216,10 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
     }
 
     /// <summary>Ejecuta un comando con tiempo límite. Nunca lanza: devuelve el resultado con el error.</summary>
+    /// <param name="command">El comando.</param>
+    /// <param name="timeoutSeconds">Tiempo límite.</param>
+    /// <param name="ct">Cancela la espera y la ejecución.</param>
+    /// <returns>El resultado; con sesión cerrada, cancelado o tiempo agotado distinguibles en <see cref="CommandResult.Error"/>.</returns>
     public async Task<CommandResult> RunAsync(
         string command, int timeoutSeconds, CancellationToken ct = default)
     {
@@ -142,18 +227,24 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
 
         if (!IsConnected && !await ConnectAsync(ct).ConfigureAwait(false))
         {
+            var sinConexion = ResultadoSinConexion(ct);
+
             Anotar(
                 TipoDeTraza.Comando,
                 command,
                 -1,
                 TimeSpan.Zero,
                 string.Empty,
-                LastError?.Message ?? "No hay conexión con el servidor.");
+                LastError?.Message ?? sinConexion.Error);
 
-            return new CommandResult(-1, string.Empty, "No hay conexión con el servidor.");
+            return sinConexion;
         }
 
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        if (await TomarLaPuertaAsync(ct).ConfigureAwait(false) is { } noTomada)
+        {
+            return Anotado(command, TimeSpan.Zero, SinEjecutar(noTomada));
+        }
+
         var reloj = Stopwatch.StartNew();
 
         try
@@ -175,11 +266,7 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
         }
         catch (OperationCanceledException)
         {
-            return Anotado(
-                command,
-                reloj.Elapsed,
-                new CommandResult(
-                    -1, string.Empty, $"El comando excedió los {timeoutSeconds} segundos."));
+            return Anotado(command, reloj.Elapsed, ResultadoDeCorte(ct, timeoutSeconds));
         }
         catch (Exception ex)
         {
@@ -285,12 +372,25 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
     /// <param name="command">El comando sin <c>sudo</c>.</param>
     /// <param name="timeoutSeconds">Tiempo límite.</param>
     /// <param name="ct">Cancela la ejecución.</param>
-    /// <returns>El resultado, o null si no había contraseña que probar.</returns>
-    private Task<CommandResult?> ConContrasenaAsync(
-        string command, int timeoutSeconds, CancellationToken ct) =>
-        _ordenDelReintento is null
-            ? Task.FromResult<CommandResult?>(null)
-            : _ordenDelReintento.IntentarAsync(command, timeoutSeconds, ct);
+    /// <returns>El resultado, o null si no había contraseña que probar; un resultado cancelado si se canceló mientras se esperaba la contraseña. Nunca lanza.</returns>
+    private async Task<CommandResult?> ConContrasenaAsync(
+        string command, int timeoutSeconds, CancellationToken ct)
+    {
+        if (_ordenDelReintento is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await _ordenDelReintento.IntentarAsync(command, timeoutSeconds, ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return new CommandResult(-1, string.Empty, TextoDeCancelado);
+        }
+    }
 
     /// <summary>Un intento en una conexión propia que se abre y se cierra con él.</summary>
     /// <param name="command">La línea a ejecutar.</param>
@@ -417,14 +517,26 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
     }
 
     // La contraseña va por la entrada estándar y nunca en la línea de comando: ahí queda visible en el ps del servidor.
+    /// <summary>Ejecuta el comando con <c>sudo</c> pasándole la contraseña por la entrada estándar, en el canal compartido.</summary>
+    /// <param name="command">El comando sin <c>sudo</c>.</param>
+    /// <param name="timeoutSeconds">Tiempo límite.</param>
+    /// <param name="contrasena">La contraseña de <c>sudo</c>.</param>
+    /// <param name="ct">Cancela la ejecución.</param>
+    /// <returns>El resultado del intento y si <c>sudo</c> rechazó la contraseña. Nunca lanza.</returns>
     private async Task<IntentoDeEscalada> ConUnaContrasenaAsync(
         string command, int timeoutSeconds, ReadOnlyMemory<char> contrasena, CancellationToken ct)
     {
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
-        var reloj = Stopwatch.StartNew();
-
         var elevado = $"sudo -S -k -p '' {Envuelto(command)}";
         var enviado = VerboDeEscalada(command);
+
+        if (await TomarLaPuertaAsync(ct).ConfigureAwait(false) is { } noTomada)
+        {
+            return new IntentoDeEscalada(
+                Anotado(enviado, TimeSpan.Zero, SinEjecutar(noTomada), TipoDeTraza.Escalada),
+                false);
+        }
+
+        var reloj = Stopwatch.StartNew();
 
         try
         {
@@ -464,8 +576,7 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
                 Anotado(
                     enviado,
                     reloj.Elapsed,
-                    new CommandResult(
-                        -1, string.Empty, $"El comando excedió los {timeoutSeconds} segundos."),
+                    ResultadoDeCorte(ct, timeoutSeconds),
                     TipoDeTraza.Escalada),
                 false);
         }
@@ -558,7 +669,7 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
         return texto;
     }
 
-    /// <summary>Abre <paramref name="command"/> en una conexión SSH propia y va entregando líneas mientras corre: sirve igual a <c>docker logs -f</c> y a <c>tail -F</c>.</summary>
+    /// <summary>Abre <paramref name="command"/> en una conexión SSH propia y va entregando líneas mientras corre: sirve igual a <c>docker logs -f</c> y a <c>tail -F</c>; si falla antes de arrancar, libera el cliente y el comando.</summary>
     public async Task<IAsyncDisposable> SeguirAsync(
         string command,
         Action<string> onLinea,
@@ -601,9 +712,28 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
             string.Empty,
             string.Empty);
 
-        var comando = cliente.CreateCommand(command);
+        SshCommand comando;
 
-        comando.BeginExecute();
+        try
+        {
+            comando = cliente.CreateCommand(command);
+        }
+        catch (Exception)
+        {
+            SshSession.Liberar(cliente);
+            throw;
+        }
+
+        try
+        {
+            comando.BeginExecute();
+        }
+        catch (Exception)
+        {
+            comando.Dispose();
+            SshSession.Liberar(cliente);
+            throw;
+        }
 
         var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var lector = Task.Run(
@@ -710,8 +840,11 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
         }
     }
 
+    /// <summary>Cierra el ejecutor tras esperar el comando en curso; las llamadas posteriores devuelven un resultado de sesión cerrada.</summary>
     public async ValueTask DisposeAsync()
     {
+        Interlocked.Exchange(ref _cerrado, 1);
+
         await _gate.WaitAsync().ConfigureAwait(false);
 
         try
@@ -739,7 +872,6 @@ public sealed class SshCommandRunner : IAsyncDisposable, ISeguidorDeRegistro
         {
             _contrasenaDeSudo?.Cerrar();
             _gate.Release();
-            _gate.Dispose();
         }
     }
 }

@@ -44,6 +44,10 @@ public partial class ConnectionEditorWindow : Window
         public string Valor { get; set; } = string.Empty;
     }
 
+    /// <summary>Texto fijo que muestran los editores cuando un guardado falla por un error inesperado; el detalle queda en el registro.</summary>
+    public const string MensajeDeGuardadoFallido =
+        "No se pudieron guardar los cambios. El motivo quedó en el registro.";
+
     private readonly CompositionRoot _root;
     private readonly Guid? _editando;
     private readonly Guid? _carpetaInicial;
@@ -68,6 +72,10 @@ public partial class ConnectionEditorWindow : Window
     /// <summary>En qué carpeta está cada conexión que puede ser padre, para derivar la de la hija.</summary>
     private readonly Dictionary<Guid, Guid> _carpetaDeLasConexiones = [];
 
+    /// <summary>Crea el editor de una conexión, acotado a la altura del área de trabajo.</summary>
+    /// <param name="root">Raíz de composición con los servicios.</param>
+    /// <param name="editando">Conexión a editar, o null para crear una nueva.</param>
+    /// <param name="carpetaInicial">Carpeta en la que se crea la conexión nueva, o null.</param>
     public ConnectionEditorWindow(
         CompositionRoot root, Guid? editando = null, Guid? carpetaInicial = null)
     {
@@ -76,6 +84,8 @@ public partial class ConnectionEditorWindow : Window
         _carpetaInicial = carpetaInicial;
 
         InitializeComponent();
+
+        AlturaDeVentana.Acotar(this);
 
         _camposPropiosGrid.ItemsSource = _camposPropios;
 
@@ -94,6 +104,7 @@ public partial class ConnectionEditorWindow : Window
         _ => Protocol.Ssh,
     };
 
+    /// <summary>Carga las listas y, al editar, los datos de la conexión; después deja el foco en el nombre con su texto seleccionado.</summary>
     private async Task CargarAsync()
     {
         var carpetas = await _root.FolderService.GetAllAsync().ConfigureAwait(true);
@@ -146,6 +157,10 @@ public partial class ConnectionEditorWindow : Window
 
         ActualizarVisibilidad();
         ActualizarHeredados();
+
+        _nombre.Focus();
+        _nombre.SelectAll();
+
         await ActualizarNombreDuplicadoAsync().ConfigureAwait(true);
     }
 
@@ -823,6 +838,9 @@ public partial class ConnectionEditorWindow : Window
         }
     }
 
+    /// <summary>Valida el formulario y guarda la conexión; si el guardado falla, conserva lo escrito, contraseña incluida, y muestra el motivo.</summary>
+    /// <param name="sender">El botón Guardar.</param>
+    /// <param name="e">Datos del clic, que acá no se usan.</param>
     private async void AlGuardar(object sender, RoutedEventArgs e)
     {
         _error.Visibility = Visibility.Collapsed;
@@ -907,12 +925,17 @@ public partial class ConnectionEditorWindow : Window
         catch (Exception ex)
         {
             _root.Logger.TechnicalError("guardar la conexión", ex);
-            MostrarError("No se pudo guardar la conexión.");
+            MostrarError(MensajeDeGuardadoFallido);
         }
-        finally
-        {
-            _clave.Clear();
-        }
+    }
+
+    /// <summary>Limpia la contraseña escrita al cerrarse la ventana, ya sea tras guardar o al cancelar.</summary>
+    /// <param name="e">Datos del cierre.</param>
+    protected override void OnClosed(EventArgs e)
+    {
+        _clave.Clear();
+
+        base.OnClosed(e);
     }
 
     /// <summary>Vuelca los campos de catálogo del formulario a la conexión.</summary>

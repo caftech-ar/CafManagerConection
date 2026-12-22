@@ -72,6 +72,49 @@ public sealed class ControlDeSupervisorTests
     public void Un_nombre_con_sintaxis_de_shell_se_rechaza(string? nombre) =>
         Assert.False(ControlDeSupervisor.EsNombreValido(nombre));
 
+    [Theory]
+    [InlineData("-f")]
+    [InlineData("--help")]
+    [InlineData("-")]
+    [InlineData("_privado")]
+    [InlineData(".oculto")]
+    [InlineData(":grupo")]
+    [InlineData("*")]
+    [InlineData("api\n")]
+    public void Un_nombre_que_podria_leerse_como_opcion_o_traer_un_salto_final_se_rechaza(string nombre) =>
+        Assert.False(ControlDeSupervisor.EsNombreValido(nombre));
+
+    [Theory]
+    [InlineData(AccionDeProceso.Iniciar)]
+    [InlineData(AccionDeProceso.Detener)]
+    [InlineData(AccionDeProceso.Reiniciar)]
+    public async Task Un_nombre_con_guion_inicial_no_ejecuta_ningun_comando(AccionDeProceso accion)
+    {
+        var runner = new RunnerFalso();
+
+        var r = await Control(runner).EjecutarAsync(accion, "-f");
+
+        Assert.False(r.Success);
+        Assert.Empty(runner.Comandos);
+    }
+
+    [Fact]
+    public async Task Un_grupo_con_asterisco_arma_el_comando_con_su_nombre()
+    {
+        var runner = new RunnerFalso();
+
+        await Control(runner).EjecutarAsync(AccionDeProceso.Reiniciar, "grupo:*");
+
+        Assert.Equal("supervisorctl restart grupo:*", Assert.Single(runner.Comandos));
+    }
+
+    [Fact]
+    public void El_nombre_mas_largo_admitido_tiene_128_caracteres()
+    {
+        Assert.True(ControlDeSupervisor.EsNombreValido(new string('a', 128)));
+        Assert.False(ControlDeSupervisor.EsNombreValido(new string('a', 129)));
+    }
+
     [Fact]
     public async Task Un_nombre_invalido_no_llega_a_ejecutar_nada()
     {

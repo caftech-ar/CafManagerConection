@@ -68,7 +68,14 @@
             <Button x:Name="_botonCancelar" Content="Después"
                     Style="{StaticResource BotonSecundario}"
                     MinWidth="90" Padding="12,0"
+                    IsCancel="True"
                     Click="AlCancelar" />
+
+            <Button x:Name="_botonCerrar" Content="Cancelar"
+                    Style="{StaticResource BotonSecundario}"
+                    MinWidth="90" Margin="8,0,0,0" Padding="12,0"
+                    Visibility="Collapsed"
+                    Click="AlCerrar" />
 
             <Button x:Name="_botonAceptar" Content="Aceptar"
                     Style="{StaticResource BotonPrimario}"

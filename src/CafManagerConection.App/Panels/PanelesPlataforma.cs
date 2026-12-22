@@ -54,6 +54,9 @@ public sealed class DockerPanel : PanelInventario
 
         /// <summary>Los puertos juntados por alcance, cada grupo con su icono.</summary>
         public IReadOnlyList<TramoDePuertos> TramosDePuertos { get; init; } = [];
+
+        /// <summary>El dominio y la ruta que el proxy publica para el contenedor, como están en sus reglas; null si no publica ninguno.</summary>
+        public string? Dominio { get; init; }
     }
 
     /// <summary>Los puertos de un mismo alcance, con el icono que lo distingue.</summary>
@@ -66,7 +69,11 @@ public sealed class DockerPanel : PanelInventario
     public sealed record GrupoProyecto(
         string Nombre,
         IReadOnlyList<ContainerInfo> Contenedores,
-        IReadOnlyList<string> ServiciosSinContenedor);
+        IReadOnlyList<string> ServiciosSinContenedor)
+    {
+        /// <summary>Los contenedores que son servicios del proyecto: los creados con <c>docker compose run</c> quedan afuera.</summary>
+        public IEnumerable<ContainerInfo> Servicios => Contenedores.Where(c => !c.ComposeOneOff);
+    }
 
     /// <summary>Junta los contenedores por proyecto compose y les suma los servicios declarados que no llegaron a tener contenedor.</summary>
     /// <param name="todos">Los contenedores leídos.</param>
@@ -104,11 +111,15 @@ public sealed class DockerPanel : PanelInventario
     private readonly PlatformInventory _inventario;
     private readonly ControlDeDocker _control;
     private readonly string _servidor;
+    private readonly DataGridColumn _columnaDeDominio;
 
     /// <summary>Lo último que se leyó, para saber con qué archivos y directorio volver a ejecutar compose.</summary>
     private IReadOnlyList<ContainerInfo> _contenedores = [];
 
     private IReadOnlyList<ComposeProject> _proyectos = [];
+
+    /// <summary>Lo que dijo la última consulta de <c>docker compose ls</c> si falló; null si salió bien.</summary>
+    private string? _errorDeCompose;
 
     /// <summary>Los stacks plegados, por nombre; los contenedores sin compose, con la clave vacía.</summary>
     private readonly HashSet<string> _plegados = new(StringComparer.Ordinal);
@@ -116,34 +127,49 @@ public sealed class DockerPanel : PanelInventario
     /// <summary>Lo que se escribió en el buscador.</summary>
     private string _filtro = string.Empty;
 
+    /// <summary>Si sólo se muestran los stacks incompletos o con un contenedor corriendo unhealthy.</summary>
+    private bool _soloConProblemas;
+
+    /// <summary>Escribe un texto en el prompt de la sesión, ejecutándolo o no; null si el panel no tiene una sesión a la que escribir.</summary>
+    private readonly Action<string, bool>? _escribirEnElPrompt;
+
+    /// <summary>El botón que pliega todos los stacks o los despliega, según cómo estén.</summary>
+    private readonly Button _plegarTodo = new();
+
     /// <summary>Lo último que se pintó, para volver a pintarlo al plegar o al buscar sin preguntarle nada al servidor.</summary>
     private (IReadOnlyList<ContainerInfo> Todos, List<GrupoProyecto> Agrupados,
         IReadOnlyDictionary<string, string> Rutas,
         IReadOnlyDictionary<string, ContainerUsage>? Consumo)? _pintado;
 
-    /// <summary>Marca el triángulo de plegar, para que el doble clic sobre él no abra la ficha.</summary>
-    private static readonly object MarcaDelPliegue = new();
-
     /// <summary>Crea el panel con sus columnas, el buscador y el menú contextual.</summary>
     /// <param name="inventario">Lee contenedores, proyectos y consumo.</param>
     /// <param name="control">Ejecuta las acciones sobre contenedores y stacks.</param>
     /// <param name="servidor">El nombre del servidor, para los títulos y avisos.</param>
-    public DockerPanel(PlatformInventory inventario, ControlDeDocker control, string servidor)
+    /// <param name="escribirEnElPrompt">Escribe un texto en el prompt de la sesión, ejecutándolo o no; null no ofrece entrar a un contenedor.</param>
+    public DockerPanel(
+        PlatformInventory inventario,
+        ControlDeDocker control,
+        string servidor,
+        Action<string, bool>? escribirEnElPrompt = null)
         : base("Docker")
     {
         _inventario = inventario;
         _control = control;
         _servidor = servidor;
+        _escribirEnElPrompt = escribirEnElPrompt;
+
+        Tabla.CanUserSortColumns = false;
 
         ColumnaDeNombre();
         ColumnaDeEstado();
         Columna("CPU", nameof(Fila.Cpu), 0.6);
         Columna("Memoria", nameof(Fila.Memoria), 1.0);
         ColumnaDePuertos();
+        _columnaDeDominio = ColumnaDeDominio();
         ColumnaDeImagen();
 
         ItemContainerStyle();
-        PonerBarra(Buscador());
+        PonerBarra(BarraDeBusqueda());
 
         Tabla.MouseDoubleClick += (_, e) => AlDobleClic(e);
         Tabla.PreviewKeyDown += (_, e) => AlTeclear(e);
@@ -189,6 +215,19 @@ public sealed class DockerPanel : PanelInventario
             menu.Items.Add(MenuIconos.Item(texto, accion, icono: icono, color: color));
 
         Item("Ver detalle…", AbrirFicha);
+
+        if (_escribirEnElPrompt is not null && elegido.Corriendo)
+        {
+            Item(
+                "Entrar al contenedor",
+                () => EntrarAlContenedor(elegido.Real, conSudo: false),
+                IconosDeLaInterfaz.Ssh, (Brush)FindResource("Texto"));
+            Item(
+                "Entrar al contenedor (con sudo)",
+                () => EntrarAlContenedor(elegido.Real, conSudo: true),
+                IconosDeLaInterfaz.Elevar, (Brush)FindResource("Texto"));
+        }
+
         menu.Items.Add(new Separator());
         Item(
             "Reiniciar contenedor…",
@@ -213,10 +252,41 @@ public sealed class DockerPanel : PanelInventario
         if (proyecto is not null)
         {
             menu.Items.Add(new Separator());
+            AgregarActualizarServicio(menu, proyecto, elegido);
             MenuDeProyecto(menu, proyecto);
         }
 
         return menu;
+    }
+
+    /// <summary>Agrega «Actualizar este servicio» si el contenedor es de un servicio de compose; deshabilitado, con la razón en la ayuda, si el proyecto no se puede ejecutar.</summary>
+    /// <param name="menu">El menú al que se agrega.</param>
+    /// <param name="proyecto">El nombre del proyecto compose.</param>
+    /// <param name="contenedor">La fila del contenedor elegido.</param>
+    private void AgregarActualizarServicio(ContextMenu menu, string proyecto, Fila contenedor)
+    {
+        if (_contenedores.FirstOrDefault(c => c.Name == contenedor.Real)
+            is not { ComposeOneOff: false, ComposeService: { Length: > 0 } servicio })
+        {
+            return;
+        }
+
+        var problema = MotivoSinCompose
+            ?? (AccionesDeComposeEnCurso.Que(_servidor, proyecto) is { } enCurso
+                ? YaEnCurso(proyecto, enCurso)
+                : ComandosDeCompose.Validar(DestinoDeCompose.Resolver(proyecto, _proyectos, _contenedores), servicio));
+
+        var item = MenuIconos.Item(
+            "Actualizar este servicio (pull + up -d)…",
+            () => _ = EjecutarComposeAsync(AccionDeCompose.PullYUp, proyecto, servicio: servicio),
+            icono: IconosDeLaInterfaz.Refrescar,
+            color: (Brush)FindResource("Texto"));
+
+        item.IsEnabled = problema is null;
+        item.ToolTip = problema ?? $"Baja la imagen de «{servicio}» y recrea sólo su contenedor; el resto del stack no se toca.";
+        ToolTipService.SetShowOnDisabled(item, true);
+        menu.Items.Add(item);
+        menu.Items.Add(new Separator());
     }
 
     /// <summary>Agrega las acciones de compose sobre el proyecto entero; si no se pueden ejecutar, quedan deshabilitadas y se dice por qué.</summary>
@@ -226,9 +296,10 @@ public sealed class DockerPanel : PanelInventario
     private ContextMenu MenuDeProyecto(ContextMenu menu, string proyecto)
     {
         var texto = (Brush)FindResource("Texto");
-        var problema = AccionesDeComposeEnCurso.Que(_servidor, proyecto) is { } enCurso
-            ? YaEnCurso(proyecto, enCurso)
-            : ComandosDeCompose.Validar(DestinoDeCompose.Resolver(proyecto, _proyectos, _contenedores));
+        var problema = MotivoSinCompose
+            ?? (AccionesDeComposeEnCurso.Que(_servidor, proyecto) is { } enCurso
+                ? YaEnCurso(proyecto, enCurso)
+                : ComandosDeCompose.Validar(DestinoDeCompose.Resolver(proyecto, _proyectos, _contenedores)));
 
         void Item(string encabezado, AccionDeCompose accion, string icono, Brush color)
         {
@@ -274,6 +345,17 @@ public sealed class DockerPanel : PanelInventario
         return menu;
     }
 
+    /// <summary>Por qué las acciones de compose no se pueden ejecutar en este servidor.</summary>
+    /// <returns>La explicación si la última consulta de compose dijo que falta el plugin; null si no hay un motivo de servidor, como ante un tiempo agotado.</returns>
+    private string? MotivoSinCompose =>
+        PlatformInventory.FaltaElPluginDeCompose(_errorDeCompose) ? PlatformInventory.SinPluginDeCompose : null;
+
+    /// <summary>Suma al resumen lo que dijo <c>docker compose ls</c> si falló.</summary>
+    /// <param name="resumen">El resumen del pie.</param>
+    /// <returns>El resumen con el error de compose al final; tal cual si compose contestó.</returns>
+    private string ConErrorDeCompose(string resumen) =>
+        _errorDeCompose is { Length: > 0 } error ? $"{resumen} · sin datos de compose: {error}" : resumen;
+
     /// <summary>El aviso de que el proyecto ya tiene una acción de compose en curso.</summary>
     /// <param name="proyecto">El nombre del proyecto compose.</param>
     /// <param name="verbo">Lo que se está ejecutando.</param>
@@ -286,7 +368,9 @@ public sealed class DockerPanel : PanelInventario
     /// <param name="accion">Qué se ejecuta.</param>
     /// <param name="proyecto">El nombre del proyecto compose.</param>
     /// <param name="sobre">La ventana sobre la que se pregunta y se avisa; null para la del panel.</param>
-    private async Task EjecutarComposeAsync(AccionDeCompose accion, string proyecto, Window? sobre = null)
+    /// <param name="servicio">El servicio sobre el que actúa la acción; null si actúa sobre el proyecto entero.</param>
+    private async Task EjecutarComposeAsync(
+        AccionDeCompose accion, string proyecto, Window? sobre = null, string? servicio = null)
     {
         if (Window.GetWindow(this) is not { } ventana)
         {
@@ -294,7 +378,19 @@ public sealed class DockerPanel : PanelInventario
         }
 
         var avisos = sobre ?? ventana;
-        var verbo = ComandosDeCompose.Verbo(accion);
+        var verbo = ComandosDeCompose.Verbo(accion, servicio);
+
+        if (ComandosDeCompose.ValidarServicio(servicio) is { } servicioInvalido)
+        {
+            Dialogos.Advertir(avisos, $"No se puede ejecutar {verbo}", servicioInvalido);
+            return;
+        }
+
+        if (MotivoSinCompose is { } sinCompose)
+        {
+            Dialogos.Advertir(avisos, $"No se puede ejecutar {verbo}", sinCompose);
+            return;
+        }
 
         if (AccionesDeComposeEnCurso.Que(_servidor, proyecto) is { } enCurso)
         {
@@ -307,7 +403,7 @@ public sealed class DockerPanel : PanelInventario
             return;
         }
 
-        if (accion != AccionDeCompose.Pull && !ConfirmarCompose(avisos, accion, destino))
+        if (accion != AccionDeCompose.Pull && !ConfirmarCompose(avisos, accion, destino, servicio))
         {
             return;
         }
@@ -323,7 +419,7 @@ public sealed class DockerPanel : PanelInventario
 
         try
         {
-            await CorrerComposeAsync(ventana, avisos, accion, destino).ConfigureAwait(true);
+            await CorrerComposeAsync(ventana, avisos, accion, destino, servicio).ConfigureAwait(true);
         }
         finally
         {
@@ -362,9 +458,20 @@ public sealed class DockerPanel : PanelInventario
     /// <param name="ventana">Sobre qué ventana preguntar.</param>
     /// <param name="accion">Cualquier acción salvo el pull solo.</param>
     /// <param name="destino">El proyecto, ya validado.</param>
+    /// <param name="servicio">El servicio sobre el que actúa la acción; null si actúa sobre el proyecto entero.</param>
     /// <returns>Si se confirmó.</returns>
-    private bool ConfirmarCompose(Window ventana, AccionDeCompose accion, DestinoDeCompose destino)
+    private bool ConfirmarCompose(
+        Window ventana, AccionDeCompose accion, DestinoDeCompose destino, string? servicio = null)
     {
+        if (servicio is not null)
+        {
+            return Dialogos.Confirmar(
+                ventana,
+                $"¿docker compose {ComandosDeCompose.Verbo(accion, servicio)}?",
+                DetalleDeActualizarServicio(_servidor, destino, servicio),
+                "Actualizar servicio");
+        }
+
         var verbo = ComandosDeCompose.Verbo(accion);
         var n = Environment.NewLine;
         var levanta = accion is AccionDeCompose.Up or AccionDeCompose.PullYUp;
@@ -421,6 +528,35 @@ public sealed class DockerPanel : PanelInventario
         return Dialogos.Confirmar(ventana, $"¿docker compose {verbo}?", detalle.ToString(), boton);
     }
 
+    /// <summary>El texto de la confirmación de actualizar un solo servicio: qué se ejecuta sobre él, con qué archivos, y que el resto del stack no se toca.</summary>
+    /// <param name="servidor">El nombre del servidor.</param>
+    /// <param name="destino">El proyecto, ya validado.</param>
+    /// <param name="servicio">El servicio que se actualiza.</param>
+    /// <returns>El texto del diálogo.</returns>
+    public static string DetalleDeActualizarServicio(string servidor, DestinoDeCompose destino, string servicio)
+    {
+        var n = Environment.NewLine;
+
+        var detalle = new System.Text.StringBuilder()
+            .Append($"Se va a ejecutar sobre el servicio «{servicio}» del proyecto «{destino.Proyecto}» en {servidor}: ")
+            .Append($"docker compose pull {servicio} y, si salió bien, docker compose up -d --no-deps {servicio}.")
+            .Append($"{n}{n}Se baja la imagen de «{servicio}» y, si cambió, se recrea sólo su contenedor, que queda unos segundos sin servicio. ")
+            .Append("El resto del stack no se modifica: no se bajan sus imágenes ni se recrean o arrancan sus contenedores.")
+            .Append($"{n}{n}Archivos: {string.Join(", ", destino.Archivos)}");
+
+        if (destino.Directorio is { } directorio)
+        {
+            detalle.Append($"{n}Directorio: {directorio}");
+        }
+
+        if (destino.ArchivosDeEntorno is { Count: > 0 } entorno)
+        {
+            detalle.Append($"{n}Archivos de entorno: {string.Join(", ", entorno)}");
+        }
+
+        return detalle.ToString();
+    }
+
     /// <summary>Los servicios del proyecto que un <c>up -d</c> va a arrancar: los de contenedores detenidos y los que nunca tuvieron uno.</summary>
     /// <param name="proyecto">El nombre del proyecto compose.</param>
     /// <param name="todos">Los contenedores leídos.</param>
@@ -434,7 +570,7 @@ public sealed class DockerPanel : PanelInventario
             return [];
         }
 
-        return grupo.Contenedores
+        return grupo.Servicios
             .Where(c => !c.IsRunning)
             .Select(c => c.ComposeService ?? c.Name)
             .Concat(grupo.ServiciosSinContenedor)
@@ -448,16 +584,19 @@ public sealed class DockerPanel : PanelInventario
     /// <param name="avisos">La ventana sobre la que se avisa si no se ejecutó.</param>
     /// <param name="accion">Qué se ejecuta.</param>
     /// <param name="destino">El proyecto, ya validado y confirmado.</param>
+    /// <param name="servicio">El servicio sobre el que actúa la acción; null si actúa sobre el proyecto entero.</param>
     private async Task CorrerComposeAsync(
-        Window ventana, Window avisos, AccionDeCompose accion, DestinoDeCompose destino)
+        Window ventana, Window avisos, AccionDeCompose accion, DestinoDeCompose destino, string? servicio = null)
     {
-        var titulo = $"docker compose {ComandosDeCompose.Verbo(accion)} · {destino.Proyecto} · {_servidor}";
+        var verbo = ComandosDeCompose.Verbo(accion, servicio);
+        var titulo = $"docker compose {verbo} · {destino.Proyecto} · {_servidor}";
 
         using var cancelar = new CancellationTokenSource();
         var visor = TextViewerWindow.AbrirEnVivo(ventana, $"{titulo} · en curso", cancelar.Cancel);
 
         var queHace = accion switch
         {
+            _ when servicio is not null => $"Actualizando el servicio «{servicio}» de",
             AccionDeCompose.Pull => "Bajando imágenes de",
             AccionDeCompose.Up => "Levantando",
             AccionDeCompose.Stop => "Deteniendo",
@@ -485,7 +624,7 @@ public sealed class DockerPanel : PanelInventario
             try
             {
                 r = await _control
-                    .EjecutarComposeAsync(accion, destino, visor.Agregar, cancelar.Token)
+                    .EjecutarComposeAsync(accion, destino, visor.Agregar, cancelar.Token, servicio)
                     .ConfigureAwait(true);
             }
             finally
@@ -500,7 +639,7 @@ public sealed class DockerPanel : PanelInventario
             visor.Close();
             Dialogos.Advertir(
                 avisos,
-                $"No se ejecutó {ComandosDeCompose.Verbo(accion)}",
+                $"No se ejecutó {verbo}",
                 r.Texto + OrigenDeLosArchivos(destino.Proyecto));
             return;
         }
@@ -531,7 +670,7 @@ public sealed class DockerPanel : PanelInventario
             lineas.Add($"docker compose ls: {listado.FilePath}");
         }
 
-        if (_contenedores.FirstOrDefault(c => c.ComposeProject == proyecto
+        if (_contenedores.FirstOrDefault(c => c.ComposeProject == proyecto && !c.ComposeOneOff
                 && (c.ComposeConfigFiles ?? c.ComposeWorkingDir) is not null) is { } contenedor)
         {
             lineas.Add($"config_files de {contenedor.Name}: {contenedor.ComposeConfigFiles ?? "—"}");
@@ -552,7 +691,7 @@ public sealed class DockerPanel : PanelInventario
             return;
         }
 
-        var ficha = new ContenedorWindow(_control, elegido.Real, _servidor) { Owner = ventana };
+        var ficha = new ContenedorWindow(_control, elegido.Real, _servidor, _escribirEnElPrompt) { Owner = ventana };
 
         ficha.ShowDialog();
 
@@ -560,6 +699,40 @@ public sealed class DockerPanel : PanelInventario
         {
             _ = RefrescarAsync();
         }
+    }
+
+    /// <summary>Escribe en el prompt de la sesión el comando que abre un shell dentro del contenedor, sin ejecutarlo.</summary>
+    /// <param name="contenedor">El nombre del contenedor.</param>
+    /// <param name="conSudo">Si el comando lleva sudo delante.</param>
+    private void EntrarAlContenedor(string contenedor, bool conSudo)
+    {
+        if (_escribirEnElPrompt is { } escribir && Window.GetWindow(this) is { } ventana)
+        {
+            EscribirEntrada(ventana, escribir, contenedor, conSudo);
+        }
+    }
+
+    /// <summary>Escribe en el prompt de la sesión, sin ejecutarlo, el comando que abre un shell dentro del contenedor; si el nombre no es válido no escribe nada y avisa.</summary>
+    /// <param name="sobre">La ventana sobre la que se avisa si no se puede.</param>
+    /// <param name="escribirEnElPrompt">Escribe un texto en el prompt de la sesión, ejecutándolo o no.</param>
+    /// <param name="contenedor">El nombre del contenedor.</param>
+    /// <param name="conSudo">Si el comando lleva sudo delante.</param>
+    /// <returns>True si el comando quedó escrito.</returns>
+    public static bool EscribirEntrada(
+        Window sobre, Action<string, bool> escribirEnElPrompt, string contenedor, bool conSudo)
+    {
+        if (ControlDeDocker.ComandoParaEntrar(contenedor, conSudo) is not { } comando)
+        {
+            Dialogos.Advertir(
+                sobre,
+                "No se puede entrar al contenedor",
+                $"«{contenedor}» no parece un nombre de contenedor y no se escribió nada en el terminal.");
+            return false;
+        }
+
+        escribirEnElPrompt(comando, false);
+
+        return true;
     }
 
     /// <summary>Abre la ficha del stack: cómo se levantó, sus servicios, dependencias, redes y registro.</summary>
@@ -576,7 +749,9 @@ public sealed class DockerPanel : PanelInventario
             proyecto,
             _servidor,
             _proyectos,
-            (accion, sobre) => EjecutarComposeAsync(accion, proyecto, sobre))
+            (accion, sobre) => EjecutarComposeAsync(accion, proyecto, sobre),
+            (servicio, sobre) => EjecutarComposeAsync(AccionDeCompose.PullYUp, proyecto, sobre, servicio),
+            _escribirEnElPrompt)
         {
             Owner = ventana,
         };
@@ -600,23 +775,6 @@ public sealed class DockerPanel : PanelInventario
         }
 
         AbrirFicha();
-    }
-
-    /// <summary>Si el elemento está dentro del triángulo de plegar de una fila.</summary>
-    /// <param name="elemento">Donde cayó el clic.</param>
-    /// <returns>Verdadero si alguno de sus contenedores visuales es el triángulo.</returns>
-    private static bool EsDelPliegue(DependencyObject? elemento)
-    {
-        for (var actual = elemento; actual is not null and not DataGridCell;
-             actual = VisualTreeHelper.GetParent(actual))
-        {
-            if (actual is FrameworkElement { Tag: var marca } && ReferenceEquals(marca, MarcaDelPliegue))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /// <summary>Con una cabecera elegida, la flecha izquierda la pliega y la derecha la despliega.</summary>
@@ -695,7 +853,92 @@ public sealed class DockerPanel : PanelInventario
         return campo;
     }
 
-    /// <summary>Inicia, detiene o reinicia un contenedor después de confirmarlo, y refresca la tabla.</summary>
+    /// <summary>La barra del panel: el buscador, «Plegar todo / Desplegar todo» y el conmutador «sólo con problemas».</summary>
+    /// <returns>La barra, que pasa los controles a la línea de abajo si el panel es angosto.</returns>
+    private WrapPanel BarraDeBusqueda()
+    {
+        var buscador = Buscador();
+        buscador.Margin = new Thickness(0, 0, 8, 4);
+
+        _plegarTodo.Content = TextoDePlegarTodo;
+        _plegarTodo.Margin = new Thickness(0, 0, 8, 4);
+        _plegarTodo.ToolTip = "Pliega todos los stacks para ver sólo sus cabeceras; si ya están todos plegados, los despliega.";
+        _plegarTodo.SetResourceReference(StyleProperty, "BotonSecundario");
+        ToolTipService.SetInitialShowDelay(_plegarTodo, DemoraDeLaAyuda);
+        _plegarTodo.Click += (_, _) => AlPlegarTodo();
+
+        var problemas = new System.Windows.Controls.Primitives.ToggleButton
+        {
+            Content = "Sólo con problemas",
+            Margin = new Thickness(0, 0, 0, 4),
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "Sólo los stacks con servicios sin correr o con un contenedor unhealthy. Apretalo de nuevo para ver todo.",
+        };
+
+        problemas.SetResourceReference(StyleProperty, "ChipDeFiltro");
+        ToolTipService.SetInitialShowDelay(problemas, DemoraDeLaAyuda);
+
+        problemas.Click += (_, _) =>
+        {
+            _soloConProblemas = problemas.IsChecked == true;
+            Repintar();
+        };
+
+        return new WrapPanel { Children = { buscador, _plegarTodo, problemas } };
+    }
+
+    /// <summary>Pliega todos los stacks, o los despliega si ya están todos plegados.</summary>
+    private void AlPlegarTodo()
+    {
+        if (_pintado is not { } p)
+        {
+            return;
+        }
+
+        var plegables = NombresPlegables(p.Todos, p.Agrupados);
+
+        if (EstanTodosPlegados(plegables))
+        {
+            _plegados.Clear();
+        }
+        else
+        {
+            _plegados.UnionWith(plegables);
+        }
+
+        Repintar();
+    }
+
+    /// <summary>Si todo lo que se puede plegar está plegado.</summary>
+    /// <param name="plegables">Los nombres que se pueden plegar.</param>
+    /// <returns>Verdadero si hay algo que plegar y todo está plegado.</returns>
+    private bool EstanTodosPlegados(IReadOnlyList<string> plegables) =>
+        plegables.Count > 0 && plegables.All(_plegados.Contains);
+
+    /// <summary>Lo que dice el botón de plegar cuando hay algo desplegado.</summary>
+    private const string TextoDePlegarTodo = "Plegar todo";
+
+    /// <summary>Lo que dice el botón de plegar cuando todo está plegado.</summary>
+    private const string TextoDeDesplegarTodo = "Desplegar todo";
+
+    /// <summary>Los nombres de lo que tiene cabecera y se puede plegar: cada stack y, si hay stacks y contenedores sueltos, los sueltos con la clave vacía.</summary>
+    /// <param name="todos">Los contenedores leídos.</param>
+    /// <param name="agrupados">Los stacks.</param>
+    /// <returns>Los nombres, en el orden en que se pintan.</returns>
+    public static IReadOnlyList<string> NombresPlegables(
+        IReadOnlyList<ContainerInfo> todos, IReadOnlyList<GrupoProyecto> agrupados)
+    {
+        var nombres = agrupados.Select(g => g.Nombre).ToList();
+
+        if (agrupados.Count > 0 && todos.Any(c => c.IsStandalone))
+        {
+            nombres.Add(string.Empty);
+        }
+
+        return nombres;
+    }
+
+    /// <summary>Inicia, detiene o reinicia un contenedor después de confirmarlo; si falla avisa con un diálogo sin tocar la tabla, y la refresca igual porque la acción pudo haber cambiado algo.</summary>
     /// <param name="accion">Qué se hace.</param>
     /// <param name="contenedor">La fila del contenedor.</param>
     private async Task EjecutarAsync(AccionDeContenedor accion, Fila contenedor)
@@ -731,14 +974,17 @@ public sealed class DockerPanel : PanelInventario
             return;
         }
 
-        using var _t = Trabajando($"{Verbo}ando «{contenedor.Real}»…");
+        InventoryResult<string> r;
 
-        var r = await _control.EjecutarAsync(accion, contenedor.Real).ConfigureAwait(true);
+        using (Trabajando($"{Verbo}ando «{contenedor.Real}»…"))
+        {
+            r = await _control.EjecutarAsync(accion, contenedor.Real).ConfigureAwait(true);
+        }
 
         if (!r.Success)
         {
-            MostrarError(r.Error);
-            return;
+            Dialogos.Advertir(
+                ventana, $"No se pudo {verbo} el contenedor", r.Error ?? "Docker no contestó.");
         }
 
         await RefrescarAsync().ConfigureAwait(true);
@@ -759,21 +1005,7 @@ public sealed class DockerPanel : PanelInventario
     /// <summary>Columna del nombre: triángulo de plegar en las cabeceras, sangría en los servicios, icono de qué es y el nombre, entero en la ayuda emergente si no entra.</summary>
     private void ColumnaDeNombre()
     {
-        var pliegue = new FrameworkElementFactory(typeof(Border));
-        pliegue.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-        pliegue.SetValue(FrameworkElement.WidthProperty, 18.0);
-        pliegue.SetValue(FrameworkElement.TagProperty, MarcaDelPliegue);
-        pliegue.SetValue(FrameworkElement.CursorProperty, System.Windows.Input.Cursors.Hand);
-        pliegue.AddHandler(UIElement.MouseLeftButtonDownEvent,
-            new System.Windows.Input.MouseButtonEventHandler(AlTocarPliegue));
-
-        var triangulo = new FrameworkElementFactory(typeof(IconoVectorial));
-        triangulo.SetValue(IconoVectorial.TamanoProperty, 12.0);
-        triangulo.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-        triangulo.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
-        triangulo.SetBinding(IconoVectorial.ClaveProperty, new Binding(nameof(Fila.Pliegue)));
-        triangulo.SetResourceReference(IconoVectorial.PincelProperty, "TextoTenue");
-        pliegue.AppendChild(triangulo);
+        var pliegue = PliegueDeCelda(nameof(Fila.Pliegue), AlTocarPliegue);
 
         var sangria = new FrameworkElementFactory(typeof(FrameworkElement));
         sangria.SetBinding(FrameworkElement.WidthProperty, new Binding(nameof(Fila.Sangria)));
@@ -824,6 +1056,22 @@ public sealed class DockerPanel : PanelInventario
         ColumnaConPlantilla("Puertos", lista, 1.4);
     }
 
+    /// <summary>Columna del dominio y la ruta que publica el proxy, con la regla entera en la ayuda emergente; arranca oculta.</summary>
+    /// <returns>La columna agregada.</returns>
+    private DataGridColumn ColumnaDeDominio()
+    {
+        var texto = TextoDeCelda(nameof(Fila.Dominio));
+        texto.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(Fila.Dominio)));
+        texto.SetResourceReference(TextBlock.ForegroundProperty, "TextoTenue");
+
+        ColumnaConPlantilla("Dominio / ruta", texto, 1.6);
+
+        var columna = Tabla.Columns[^1];
+        columna.Visibility = Visibility.Collapsed;
+
+        return columna;
+    }
+
     /// <summary>Columna de la imagen, al final y abreviada: el nombre completo queda en la ayuda emergente.</summary>
     private void ColumnaDeImagen()
     {
@@ -870,27 +1118,7 @@ public sealed class DockerPanel : PanelInventario
     /// <summary>Estilo de filas y celdas: las cabeceras de stack en negrita sobre una franja, y cada fila con el color de su gravedad.</summary>
     private void ItemContainerStyle()
     {
-        var estilo = new Style(typeof(DataGridRow), (Style)FindResource(typeof(DataGridRow)));
-
-        var cabecera = new DataTrigger
-        {
-            Binding = new Binding(nameof(Fila.EsCabecera)),
-            Value = true,
-        };
-
-        cabecera.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.SemiBold));
-
-        estilo.Triggers.Add(cabecera);
-
-        var franja = new MultiDataTrigger();
-        franja.Conditions.Add(new Condition(new Binding(nameof(Fila.EsCabecera)), true));
-        franja.Conditions.Add(new Condition(
-            new Binding(nameof(DataGridRow.IsSelected)) { RelativeSource = RelativeSource.Self }, false));
-        franja.Setters.Add(new Setter(BackgroundProperty, new DynamicResourceExtension("Apagado")));
-
-        estilo.Triggers.Add(franja);
-
-        Tabla.RowStyle = estilo;
+        Tabla.RowStyle = EstiloDeCabeceras(nameof(Fila.EsCabecera));
 
         var celda = new Style(typeof(DataGridCell), (Style)FindResource(typeof(DataGridCell)));
         celda.Setters.Add(new Setter(Control.ForegroundProperty, new Binding(nameof(Fila.Color))));
@@ -970,7 +1198,7 @@ public sealed class DockerPanel : PanelInventario
         var agrupadosSinCompose = Agrupar(todos, []);
 
         Pintar(todos, agrupadosSinCompose, rutas: new Dictionary<string, string>(), consumo: null);
-        MostrarResumen($"{Detalle(todos, agrupadosSinCompose.Count)} · consultando compose…");
+        MostrarResumen($"{Detalle(todos, agrupadosSinCompose)} · consultando compose…");
 
         var compose = await _inventario
             .GetComposeProjectsAsync(todos, incluirServicios: true).ConfigureAwait(true);
@@ -982,6 +1210,7 @@ public sealed class DockerPanel : PanelInventario
 
         var proyectos = compose.Success ? compose.Value! : [];
         _proyectos = proyectos;
+        _errorDeCompose = compose.Success ? null : compose.Error ?? "compose no contestó.";
 
         var rutas = proyectos
             .ToDictionary(p => p.Name, p => p.FilePath, StringComparer.Ordinal);
@@ -989,7 +1218,7 @@ public sealed class DockerPanel : PanelInventario
         var agrupados = Agrupar(todos, proyectos);
 
         Pintar(todos, agrupados, rutas, consumo: null);
-        MostrarResumen($"{Detalle(todos, agrupados.Count)} · midiendo consumo…");
+        MostrarResumen(ConErrorDeCompose($"{Detalle(todos, agrupados)} · midiendo consumo…"));
 
         var uso = await _inventario.GetUsageAsync().ConfigureAwait(true);
 
@@ -1002,12 +1231,12 @@ public sealed class DockerPanel : PanelInventario
             ? uso.Value!
             : new Dictionary<string, ContainerUsage>(StringComparer.Ordinal));
 
-        MostrarResumen(uso.Success
-            ? Detalle(todos, agrupados.Count)
-            : $"{Detalle(todos, agrupados.Count)} · sin datos de consumo: {uso.Error}");
+        MostrarResumen(ConErrorDeCompose(uso.Success
+            ? Detalle(todos, agrupados)
+            : $"{Detalle(todos, agrupados)} · sin datos de consumo: {uso.Error}"));
     }
 
-    /// <summary>Pinta el árbol: cada stack con sus servicios colgando, y los contenedores sin compose al final; respeta lo plegado y lo buscado, y conserva la fila elegida.</summary>
+    /// <summary>Pinta el árbol: cada stack con sus servicios colgando, y los contenedores sin compose al final; respeta lo plegado, lo buscado y «sólo con problemas», y conserva la fila elegida.</summary>
     /// <param name="todos">Los contenedores leídos.</param>
     /// <param name="agrupados">Los stacks, con sus contenedores y servicios sin levantar.</param>
     /// <param name="rutas">Los archivos de cada stack según <c>docker compose ls</c>.</param>
@@ -1025,6 +1254,11 @@ public sealed class DockerPanel : PanelInventario
 
         foreach (var grupo in agrupados)
         {
+            if (_soloConProblemas && !TieneProblemas(grupo))
+            {
+                continue;
+            }
+
             var todoElStack = Contiene(grupo.Nombre, _filtro);
             var contenedores = grupo.Contenedores
                 .Where(c => todoElStack || Coincide(c, _filtro))
@@ -1058,6 +1292,11 @@ public sealed class DockerPanel : PanelInventario
             .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        if (_soloConProblemas)
+        {
+            sueltos = SueltosConProblemas(sueltos, conCabecera: agrupados.Count > 0);
+        }
+
         if (sueltos.Count > 0)
         {
             var conCabecera = agrupados.Count > 0;
@@ -1073,6 +1312,14 @@ public sealed class DockerPanel : PanelInventario
                 filas.AddRange(sueltos.Select(c => AFila(c, consumo, sangria: conCabecera)));
             }
         }
+
+        _columnaDeDominio.Visibility = todos.Any(c => c.DominioYRuta.Length > 0)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        _plegarTodo.Content = EstanTodosPlegados(NombresPlegables(todos, agrupados))
+            ? TextoDeDesplegarTodo
+            : TextoDePlegarTodo;
 
         Tabla.ItemsSource = filas;
 
@@ -1100,12 +1347,53 @@ public sealed class DockerPanel : PanelInventario
     public static bool Contiene(string? texto, string buscado) =>
         buscado.Length == 0 || (texto?.Contains(buscado, StringComparison.OrdinalIgnoreCase) ?? false);
 
-    /// <summary>Si el contenedor coincide con lo buscado por servicio, nombre o imagen.</summary>
+    /// <summary>Si el contenedor coincide con lo buscado por servicio, nombre, imagen o dominio.</summary>
     /// <param name="c">El contenedor.</param>
     /// <param name="buscado">Lo buscado.</param>
     /// <returns>Verdadero si coincide.</returns>
     public static bool Coincide(ContainerInfo c, string buscado) =>
-        Contiene(c.ComposeService, buscado) || Contiene(c.Name, buscado) || Contiene(c.Image, buscado);
+        Contiene(c.ComposeService, buscado) || Contiene(c.Name, buscado) || Contiene(c.Image, buscado)
+        || Contiene(c.DominioYRuta, buscado);
+
+    /// <summary>Cuántos servicios corren, cuántos tienen que correr y cuántos terminaron bien; los servicios sin levantar cuentan como esperados y los terminados con código 0, no.</summary>
+    /// <param name="servicios">Los contenedores que son servicios, sin los one-off.</param>
+    /// <param name="sinLevantar">Cuántos servicios declarados nunca llegaron a tener contenedor.</param>
+    /// <returns>Los que corren, los esperados y los terminados bien.</returns>
+    public static (int EnMarcha, int Esperados, int Terminados) ConteoDelStack(
+        IReadOnlyCollection<ContainerInfo> servicios, int sinLevantar)
+    {
+        var terminados = servicios.Count(c => c.TerminoBien);
+        var enMarcha = servicios.Count(c => c.IsRunning);
+
+        return (enMarcha, servicios.Count + sinLevantar - terminados, terminados);
+    }
+
+    /// <summary>Si un conjunto de servicios tiene problemas: corren menos de los que tienen que correr, o alguno que corre está unhealthy.</summary>
+    /// <param name="servicios">Los contenedores que son servicios, sin los one-off.</param>
+    /// <param name="sinLevantar">Cuántos servicios declarados nunca llegaron a tener contenedor.</param>
+    /// <returns>Verdadero si está incompleto o tiene un contenedor corriendo con falla.</returns>
+    public static bool TieneProblemas(IReadOnlyCollection<ContainerInfo> servicios, int sinLevantar = 0)
+    {
+        var (enMarcha, esperados, _) = ConteoDelStack(servicios, sinLevantar);
+
+        return enMarcha < esperados
+               || servicios.Any(c => c.IsRunning && c.Gravedad == GravedadDeContenedor.Falla);
+    }
+
+    /// <summary>Si el stack tiene problemas con el mismo criterio que su cabecera: servicios sin correr o sin levantar, o un contenedor corriendo unhealthy.</summary>
+    /// <param name="grupo">El stack.</param>
+    /// <returns>Verdadero si está incompleto o tiene un contenedor corriendo con falla.</returns>
+    public static bool TieneProblemas(GrupoProyecto grupo) =>
+        TieneProblemas(grupo.Servicios.ToList(), grupo.ServiciosSinContenedor.Count);
+
+    /// <summary>Los contenedores sin stack que se muestran con «sólo con problemas»: con cabecera, el grupo entero si tiene problemas; sin cabecera, cada contenedor con problemas por su cuenta.</summary>
+    /// <param name="sueltos">Los contenedores sin compose, ya filtrados por la búsqueda.</param>
+    /// <param name="conCabecera">Si se pintan bajo su propia cabecera.</param>
+    /// <returns>Los que se muestran.</returns>
+    public static List<ContainerInfo> SueltosConProblemas(List<ContainerInfo> sueltos, bool conCabecera) =>
+        conCabecera
+            ? TieneProblemas(sueltos) ? sueltos : []
+            : sueltos.Where(c => TieneProblemas([c])).ToList();
 
     /// <summary>La cabecera de un stack: cuántos corren de los que tienen que correr, los trabajos terminados aparte, y el consumo sumado.</summary>
     /// <param name="grupo">El stack.</param>
@@ -1119,10 +1407,9 @@ public sealed class DockerPanel : PanelInventario
         IReadOnlyDictionary<string, ContainerUsage>? consumo,
         bool plegado)
     {
-        var terminados = grupo.Contenedores.Count(c => c.TerminoBien);
-        var enMarcha = grupo.Contenedores.Count(c => c.IsRunning);
-        var esperados = grupo.Contenedores.Count + grupo.ServiciosSinContenedor.Count - terminados;
-        var (icono, color) = EstiloDeGravedad(GravedadDeGrupo(grupo.Contenedores.Where(c => !c.TerminoBien)));
+        var servicios = grupo.Servicios.ToList();
+        var (enMarcha, esperados, terminados) = ConteoDelStack(servicios, grupo.ServiciosSinContenedor.Count);
+        var (icono, color) = EstiloDeGravedad(GravedadDeGrupo(servicios.Where(c => !c.TerminoBien)));
         var (cpu, memoria) = ConsumoSumado(grupo.Contenedores, consumo);
 
         var estado = $"{enMarcha} de {esperados} corriendo";
@@ -1185,14 +1472,14 @@ public sealed class DockerPanel : PanelInventario
     {
         var lineas = new List<string>();
 
-        if (grupo.Contenedores.Select(c => c.ComposeWorkingDir).FirstOrDefault(d => d is not null) is { } directorio)
+        if (grupo.Servicios.Select(c => c.ComposeWorkingDir).FirstOrDefault(d => d is not null) is { } directorio)
         {
             lineas.Add($"Directorio: {directorio}");
         }
 
         var archivos = ruta is { Length: > 0 }
             ? ruta
-            : grupo.Contenedores.Select(c => c.ComposeConfigFiles).FirstOrDefault(a => a is not null);
+            : grupo.Servicios.Select(c => c.ComposeConfigFiles).FirstOrDefault(a => a is not null);
 
         if (archivos is not null)
         {
@@ -1231,17 +1518,18 @@ public sealed class DockerPanel : PanelInventario
             : ($"{medidas.Sum(m => m.CpuPercent):0.0}%", Tamano(medidas.Sum(m => m.MemoryBytes)));
     }
 
-    /// <summary>El resumen del pie: cuántos contenedores corren y cuántos stacks hay.</summary>
+    /// <summary>El resumen del pie: cuántos contenedores corren, cuántos stacks hay y cuántos de ellos tienen problemas.</summary>
     /// <param name="todos">Los contenedores leídos.</param>
-    /// <param name="proyectos">Cuántos stacks hay.</param>
+    /// <param name="proyectos">Los stacks.</param>
     /// <returns>El texto.</returns>
-    private static string Detalle(IReadOnlyList<ContainerInfo> todos, int proyectos)
+    public static string Detalle(IReadOnlyList<ContainerInfo> todos, IReadOnlyList<GrupoProyecto> proyectos)
     {
         var corriendo = todos.Count(c => c.IsRunning);
 
-        return proyectos > 0
+        return proyectos.Count > 0
             ? $"{corriendo} de {todos.Count} contenedores corriendo · "
-              + $"{proyectos} proyecto(s) compose"
+              + $"{proyectos.Count} proyecto(s) compose · "
+              + $"{proyectos.Count(p => TieneProblemas(p))} stack(s) con problemas"
             : $"{corriendo} de {todos.Count} contenedores corriendo";
     }
 
@@ -1320,7 +1608,10 @@ public sealed class DockerPanel : PanelInventario
             Real: c.Name)
         {
             Sangria = sangria ? SangriaDeServicio : 0,
-            AyudaDelNombre = etiqueta == c.Name ? null : $"Contenedor: {c.Name}",
+            AyudaDelNombre = c.ComposeOneOff
+                ? $"Contenedor: {c.Name}{Environment.NewLine}Creado con «docker compose run»: no es un servicio del stack y sus acciones lo ignoran."
+                : etiqueta == c.Name ? null : $"Contenedor: {c.Name}",
+            Dominio = c.DominioYRuta.Length > 0 ? c.DominioYRuta : null,
             AyudaDelEstado = c.Status.Length > 0 ? c.Status : null,
             AyudaDeLaImagen = c.Image.Length > 0 ? c.Image : null,
             AyudaDePuertos = puertos.Count > 0
@@ -1466,102 +1757,996 @@ public sealed class DockerPanel : PanelInventario
     }
 }
 
-/// <summary>Sitios publicados por nginx.</summary>
+/// <summary>Sitios publicados por nginx, en un árbol de dominio, server y ruta.</summary>
 [SupportedOSPlatform("windows")]
 public sealed class NginxPanel : PanelInventario
 {
+    /// <summary>Una fila del árbol: un dominio, uno de sus server rotulado con sus puertos o una de sus rutas.</summary>
+    /// <param name="Nombre">Lo que muestra la columna del árbol: los nombres del dominio, los puertos del server o la ruta.</param>
+    /// <param name="Destino">A dónde manda la ruta lo que recibe o, en un server que sólo redirige, la redirección.</param>
+    /// <param name="Raiz">El <c>root</c> del server; vacío en dominios y rutas.</param>
+    /// <param name="Archivo">El archivo donde se declara el server; vacío en dominios y rutas.</param>
+    /// <param name="Origen">De qué nginx sale el dominio; vacío en server y rutas.</param>
+    /// <param name="Identidad">La clave del icono; vacía en las rutas.</param>
+    /// <param name="IdentidadConocida">Si el icono se pinta con énfasis.</param>
+    /// <param name="RutaDelArchivo">El archivo que abre el doble clic; null en los dominios.</param>
+    /// <param name="LineaDelServer">La línea donde empieza el server; 0 si no se conoce.</param>
+    /// <param name="OrigenLeido">El nginx sobre el que actúan los botones.</param>
+    /// <param name="Vence">El vencimiento del certificado; vacío salvo en los server.</param>
+    /// <param name="GravedadDelVencimiento">Con qué color se pinta el vencimiento.</param>
+    /// <param name="Estado">Si el destino de la ruta responde; vacío salvo en las rutas.</param>
+    /// <param name="GravedadDelEstado">Con qué color se pinta el estado.</param>
+    /// <param name="Sitios">Los server de la fila: todos los del dominio, o el server del que sale.</param>
+    /// <param name="Lectura">La lectura de nginx de la que sale.</param>
     public sealed record Fila(
-        string Nombres,
-        string Puertos,
+        string Nombre,
+        string Destino,
         string Raiz,
         string Archivo,
+        string Origen,
         string Identidad,
-        bool IdentidadConocida);
+        bool IdentidadConocida,
+        string? RutaDelArchivo,
+        int LineaDelServer,
+        OrigenDeNginx OrigenLeido,
+        string Vence,
+        GravedadDeSitio GravedadDelVencimiento,
+        string Estado,
+        GravedadDeSitio GravedadDelEstado,
+        IReadOnlyList<NginxSite> Sitios,
+        LecturaDeNginx Lectura)
+    {
+        /// <summary>Si la fila es la cabecera de un dominio.</summary>
+        public bool EsDominio { get; init; }
+
+        /// <summary>Con qué se pliega la fila; null en las rutas y en los server sin rutas.</summary>
+        public string? Clave { get; init; }
+
+        /// <summary>Las claves de los nodos de los que cuelga; la fila se oculta si alguno está plegado.</summary>
+        public IReadOnlyList<string> Padres { get; init; } = [];
+
+        /// <summary>El triángulo de plegar o desplegar; vacío en las filas sin <see cref="Clave"/>.</summary>
+        public string Pliegue { get; init; } = string.Empty;
+
+        /// <summary>Cuánto se corre la fila a la derecha para colgar de su nodo.</summary>
+        public double Sangria { get; init; }
+
+        /// <summary>Ayuda emergente del nombre: en los server, sus propios <c>server_name</c>.</summary>
+        public string? Ayuda { get; init; }
+    }
+
+    /// <summary>Lo que se sabe del servidor al armar las filas: los puertos, los contenedores y los certificados leídos.</summary>
+    /// <param name="Puertos">Los puertos en escucha; null si no se pudieron leer y los destinos no se comprueban.</param>
+    /// <param name="Contenedores">Los contenedores del servidor; vacía si no hay Docker.</param>
+    /// <param name="Certificados">Los certificados del nginx del host por ruta; null si no se consultó ninguno.</param>
+    /// <param name="Ahora">El momento contra el que se cuentan los días de cada certificado.</param>
+    private sealed record Entorno(
+        IReadOnlyList<ListeningPort>? Puertos,
+        IReadOnlyList<ContainerInfo> Contenedores,
+        IReadOnlyDictionary<string, CertificadoLeido>? Certificados,
+        DateTimeOffset Ahora);
+
+    /// <summary>Cuánto se corre cada nivel del árbol: el ancho del triángulo de plegar.</summary>
+    private const double SangriaPorNivel = 18;
 
     private readonly PlatformInventory _inventario;
 
-    public NginxPanel(PlatformInventory inventario)
+    private readonly ControlDeNginx? _control;
+
+    private readonly IEjecutorConPrivilegios? _canal;
+
+    private readonly ControlDeDocker? _docker;
+
+    private readonly DataGridColumn _columnaDeOrigen;
+
+    private readonly DataGridColumn _columnaDeEstado;
+
+    private IReadOnlyList<OrigenDeNginx> _origenesConsultados = [];
+
+    /// <summary>Todas las filas de la última lectura, desplegadas, para volver a pintarlas al plegar sin preguntarle nada al servidor.</summary>
+    private IReadOnlyList<Fila> _arbol = [];
+
+    /// <summary>Las claves de los dominios y server plegados; se conservan al refrescar.</summary>
+    private readonly HashSet<string> _plegados = new(StringComparer.Ordinal);
+
+    /// <summary>El botón que pliega todos los dominios o los despliega, según cómo estén.</summary>
+    private readonly Button _plegarTodo = new();
+
+    /// <summary>Arma el panel con el árbol de dominios y las columnas de destino, estado, vencimiento, raíz, archivo y origen.</summary>
+    /// <param name="inventario">El inventario del servidor, con los nginx que detectó.</param>
+    /// <param name="control">Valida y recarga la configuración; sin él los botones no aparecen.</param>
+    /// <param name="canal">El ejecutor de la sesión, con el que se leen y se siguen los registros; sin él el menú no los ofrece.</param>
+    /// <param name="docker">Sigue el registro de un contenedor cuando nginx escribe en la salida estándar.</param>
+    public NginxPanel(
+        PlatformInventory inventario,
+        ControlDeNginx? control = null,
+        IEjecutorConPrivilegios? canal = null,
+        ControlDeDocker? docker = null)
         : base("nginx")
     {
         _inventario = inventario;
+        _control = control;
+        _canal = canal;
+        _docker = docker;
 
-        ColumnaConIdentidad("Puertos", nameof(Fila.Puertos), 0.8);
-        Agregar("Raíz", nameof(Fila.Raiz), 1.6);
-        Agregar("Nombres de servidor", nameof(Fila.Nombres), 2);
-        Agregar("Archivo", nameof(Fila.Archivo), 1.6);
+        Tabla.CanUserSortColumns = false;
+        Tabla.RowStyle = EstiloDeCabeceras(nameof(Fila.EsDominio));
 
-        Tabla.MouseDoubleClick += async (_, _) => await VerConfiguracionAsync().ConfigureAwait(true);
+        var tenue = new Style(typeof(DataGridCell), (Style)FindResource(typeof(DataGridCell)));
+        tenue.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension("TextoTenue")));
+
+        ColumnaDelArbol();
+        Agregar("Destino", nameof(Fila.Destino), 2.6);
+
+        _columnaDeEstado = Agregar("Estado del destino", nameof(Fila.Estado), 1.6);
+        _columnaDeEstado.CellStyle = EstiloDeGravedad(nameof(Fila.GravedadDelEstado));
+
+        Agregar("Vence", nameof(Fila.Vence), 1.2).CellStyle = EstiloDeGravedad(nameof(Fila.GravedadDelVencimiento));
+        Agregar("Raíz", nameof(Fila.Raiz), 1.3).CellStyle = tenue;
+        Agregar("Archivo", nameof(Fila.Archivo), 1.6).CellStyle = tenue;
+
+        _columnaDeOrigen = Agregar("Origen", nameof(Fila.Origen), 1.0);
+        _columnaDeOrigen.CellStyle = tenue;
+
+        Tabla.MouseDoubleClick += (_, e) => AlDobleClic(e);
+        Tabla.PreviewKeyDown += (_, e) => AlTeclear(e);
+
+        Tabla.PreviewMouseRightButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject origen
+                && PuertosPanel.FilaQueContiene(origen) is { } fila)
+            {
+                fila.IsSelected = true;
+            }
+        };
+
+        Tabla.ContextMenuOpening += (_, e) =>
+        {
+            if (MenuDeFila() is not { } menu)
+            {
+                e.Handled = true;
+                return;
+            }
+
+            Tabla.ContextMenu = menu;
+        };
+
+        PonerBarra(BarraDeAcciones());
     }
 
-    private void Agregar(string cabecera, string propiedad, double peso) =>
-        Tabla.Columns.Add(new DataGridTextColumn
+    /// <summary>La columna del árbol: sangría según el nivel, triángulo de plegar, icono y el nombre, entero en la ayuda emergente si no entra.</summary>
+    private void ColumnaDelArbol()
+    {
+        var sangria = new FrameworkElementFactory(typeof(FrameworkElement));
+        sangria.SetBinding(FrameworkElement.WidthProperty, new Binding(nameof(Fila.Sangria)));
+
+        var icono = IconoDeCelda(
+            nameof(Fila.Identidad),
+            new Binding(nameof(Fila.IdentidadConocida)) { Converter = new PincelDelEnfasis() });
+
+        ColumnaConPlantilla(
+            "Dominio / puerto / ruta",
+            CeldaDeNombre(
+                [sangria, PliegueDeCelda(nameof(Fila.Pliegue), AlTocarPliegue), icono],
+                nameof(Fila.Nombre),
+                fila => (fila as Fila)?.Ayuda),
+            2.6);
+    }
+
+    /// <summary>Pliega o despliega el nodo cuyo triángulo se tocó.</summary>
+    /// <param name="sender">El triángulo.</param>
+    /// <param name="e">El clic; se marca atendido para que no cambie la selección.</param>
+    private void AlTocarPliegue(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: Fila { Clave: { } clave } nodo })
+        {
+            Tabla.SelectedItem = nodo;
+            Alternar(clave);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>El doble clic pliega o despliega un dominio y, sobre un server o una ruta, abre la ficha de su dominio; sobre el triángulo no hace nada más.</summary>
+    /// <param name="e">El clic, para saber sobre qué cayó.</param>
+    private void AlDobleClic(System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (EsDelPliegue(e.OriginalSource as DependencyObject))
+        {
+            return;
+        }
+
+        if (Tabla.SelectedItem is Fila { EsDominio: true, Clave: { } clave })
+        {
+            Alternar(clave);
+            return;
+        }
+
+        if (Tabla.SelectedItem is Fila elegida)
+        {
+            AbrirFicha(elegida);
+        }
+    }
+
+    /// <summary>Abre la ficha del dominio de un server o una ruta, con ese server resaltado.</summary>
+    /// <param name="fila">La fila del server o de la ruta.</param>
+    private void AbrirFicha(Fila fila)
+    {
+        if (fila.Padres.Count == 0 || Window.GetWindow(this) is not { } ventana)
+        {
+            return;
+        }
+
+        new DominioDeNginxWindow(this, fila.Padres[0], fila.Sitios[0].Id) { Owner = ventana }.ShowDialog();
+    }
+
+    /// <summary>Si el panel puede probar y recargar la configuración de nginx.</summary>
+    internal bool PuedeRecargar => _control is not null;
+
+    /// <summary>Las filas de un dominio en la última lectura, todas desplegadas: su cabecera, sus server y sus rutas.</summary>
+    /// <param name="claveDelDominio">La clave de la cabecera del dominio.</param>
+    /// <returns>Las filas en el orden del árbol; vacía si el dominio ya no está.</returns>
+    internal IReadOnlyList<Fila> FilasDe(string claveDelDominio) =>
+        _arbol
+            .Where(f => f.Clave == claveDelDominio || (f.Padres.Count > 0 && f.Padres[0] == claveDelDominio))
+            .ToList();
+
+    /// <summary>Con un dominio o un server elegido, la flecha izquierda lo pliega y la derecha lo despliega.</summary>
+    /// <param name="e">La tecla.</param>
+    private void AlTeclear(System.Windows.Input.KeyEventArgs e)
+    {
+        if (Tabla.SelectedItem is not Fila { Clave: { } clave })
+        {
+            return;
+        }
+
+        var plegar = e.Key switch
+        {
+            System.Windows.Input.Key.Left => true,
+            System.Windows.Input.Key.Right => false,
+            _ => (bool?)null,
+        };
+
+        if (plegar is { } si && _plegados.Contains(clave) != si)
+        {
+            Alternar(clave);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>Pliega el nodo si está desplegado y al revés, y vuelve a pintar.</summary>
+    /// <param name="clave">La clave del dominio o del server.</param>
+    private void Alternar(string clave)
+    {
+        if (!_plegados.Remove(clave))
+        {
+            _plegados.Add(clave);
+        }
+
+        Pintar();
+    }
+
+    /// <summary>Pliega todos los dominios o, si ya están todos plegados, despliega todo.</summary>
+    private void AlPlegarTodo()
+    {
+        if (EstanTodosPlegados())
+        {
+            _plegados.Clear();
+        }
+        else
+        {
+            _plegados.UnionWith(_arbol.Where(f => f.EsDominio).Select(f => f.Clave!));
+        }
+
+        Pintar();
+    }
+
+    /// <summary>Si hay dominios y están todos plegados.</summary>
+    /// <returns>Verdadero si no queda ningún dominio desplegado.</returns>
+    private bool EstanTodosPlegados()
+    {
+        var dominios = _arbol.Where(f => f.EsDominio).Select(f => f.Clave!).ToList();
+
+        return dominios.Count > 0 && dominios.All(_plegados.Contains);
+    }
+
+    /// <summary>Muestra las filas del árbol cuyos nodos están desplegados y vuelve a elegir la fila que estaba elegida.</summary>
+    private void Pintar()
+    {
+        var elegida = Tabla.SelectedItem as Fila;
+
+        var filas = _arbol
+            .Where(f => !f.Padres.Any(_plegados.Contains))
+            .Select(f => f.Clave is null
+                ? f
+                : f with
+                {
+                    Pliegue = _plegados.Contains(f.Clave)
+                        ? IconosDeLaInterfaz.GrupoPlegado
+                        : IconosDeLaInterfaz.GrupoDesplegado,
+                })
+            .ToList();
+
+        _plegarTodo.Content = EstanTodosPlegados() ? "Desplegar todo" : "Plegar todo";
+        Tabla.ItemsSource = filas;
+
+        if (elegida is not null && filas.FirstOrDefault(f => MismaFila(f, elegida)) is { } otraVez)
+        {
+            Tabla.SelectedItem = otraVez;
+            Tabla.ScrollIntoView(otraVez);
+        }
+    }
+
+    /// <summary>Si dos filas de pintadas distintas muestran lo mismo: el mismo nodo o la misma ruta del mismo server.</summary>
+    /// <param name="a">Una fila.</param>
+    /// <param name="b">La otra.</param>
+    /// <returns>Verdadero si son la misma cosa.</returns>
+    private static bool MismaFila(Fila a, Fila b) =>
+        a.Clave == b.Clave
+        && a.Nombre == b.Nombre
+        && a.Padres.SequenceEqual(b.Padres, StringComparer.Ordinal);
+
+    /// <summary>Estilo de celda que pinta el texto de rojo si la fila falla y de ámbar si hay que mirarla.</summary>
+    /// <param name="propiedad">La propiedad de la fila con la <see cref="GravedadDeSitio"/>.</param>
+    /// <returns>El estilo, basado en el de celda del tema.</returns>
+    private Style EstiloDeGravedad(string propiedad)
+    {
+        var estilo = ColorDeCelda(propiedad, GravedadDeSitio.Falla, (Brush)FindResource("Destructivo"));
+
+        var ambar = new DataTrigger { Binding = new Binding(propiedad), Value = GravedadDeSitio.Advertencia };
+        ambar.Setters.Add(new Setter(Control.ForegroundProperty, (Brush)FindResource("IconoAmbar")));
+        estilo.Triggers.Add(ambar);
+
+        return estilo;
+    }
+
+    /// <summary>Los botones de la barra: probar y recargar la configuración, si hay con qué, y plegar todo.</summary>
+    /// <returns>La barra.</returns>
+    private StackPanel BarraDeAcciones()
+    {
+        var barra = new StackPanel { Orientation = Orientation.Horizontal };
+
+        if (_control is not null)
+        {
+            barra.Children.Add(BotonDeAccion(
+                "Validar",
+                IconosDeLaInterfaz.Ok,
+                "Prueba la configuración con nginx -t; no cambia nada en el servidor",
+                () => _ = ValidarAsync()));
+
+            barra.Children.Add(BotonDeAccion(
+                "Recargar",
+                IconosDeLaInterfaz.Reconectar,
+                "Prueba la configuración y, si es válida, la recarga con nginx -s reload; pregunta antes",
+                () => _ = RecargarAsync()));
+        }
+
+        _plegarTodo.Content = "Plegar todo";
+        _plegarTodo.Style = (Style)FindResource("BotonSecundario");
+        _plegarTodo.Margin = new Thickness(0, 0, 8, 0);
+        _plegarTodo.ToolTip = "Pliega todos los dominios para ver sólo sus nombres; si ya están todos plegados, los despliega.";
+        ToolTipService.SetInitialShowDelay(_plegarTodo, DemoraDeLaAyuda);
+        _plegarTodo.Click += (_, _) => AlPlegarTodo();
+        barra.Children.Add(_plegarTodo);
+
+        return barra;
+    }
+
+    /// <summary>Un botón de la barra con su icono y su ayuda.</summary>
+    /// <param name="texto">Lo que dice el botón.</param>
+    /// <param name="icono">La clave del icono.</param>
+    /// <param name="ayuda">Lo que hace, para el globo de ayuda y para los lectores de pantalla.</param>
+    /// <param name="accion">Lo que ocurre al pulsarlo.</param>
+    /// <returns>El botón.</returns>
+    private Button BotonDeAccion(string texto, string icono, string ayuda, Action accion)
+    {
+        var boton = new Button
+        {
+            Content = texto,
+            Style = (Style)FindResource("BotonSecundario"),
+            Margin = new Thickness(0, 0, 8, 0),
+            ToolTip = ayuda,
+        };
+
+        BotonConIcono.SetClave(boton, icono);
+        ToolTipService.SetInitialShowDelay(boton, DemoraDeLaAyuda);
+        System.Windows.Automation.AutomationProperties.SetHelpText(boton, ayuda);
+        boton.Click += (_, _) => accion();
+
+        return boton;
+    }
+
+    /// <summary>Agrega una columna de texto.</summary>
+    /// <param name="cabecera">El título.</param>
+    /// <param name="propiedad">La propiedad de la fila con el texto.</param>
+    /// <param name="peso">El ancho relativo.</param>
+    /// <returns>La columna agregada.</returns>
+    private DataGridColumn Agregar(string cabecera, string propiedad, double peso)
+    {
+        var columna = new DataGridTextColumn
         {
             Header = cabecera,
             Binding = new Binding(propiedad),
             Width = new DataGridLength(peso, DataGridLengthUnitType.Star),
-        });
+        };
 
-    public override async Task RefrescarAsync()
+        Tabla.Columns.Add(columna);
+
+        return columna;
+    }
+
+    /// <summary>Vuelve a leer los nginx del servidor.</summary>
+    public override async Task RefrescarAsync() => await LeerAsync().ConfigureAwait(true);
+
+    /// <summary>Lee los nginx del servidor y vuelve a armar el árbol, conservando lo plegado.</summary>
+    /// <returns>Verdadero si se leyó al menos un nginx; falso si ninguno respondió y el árbol quedó como estaba.</returns>
+    internal async Task<bool> LeerAsync()
     {
         using var _t = Trabajando("Consultando nginx…");
 
-        var sitios = await _inventario.GetNginxSitesAsync().ConfigureAwait(true);
+        var origenes = _inventario.OrigenesDeNginx is { Count: > 0 } detectados
+            ? detectados
+            : [OrigenDeNginx.DelHost(_inventario.CapacidadesDetectadas.Nginx)];
 
-        if (!sitios.Success)
+        _origenesConsultados = origenes;
+
+        var lecturas = new List<(OrigenDeNginx Origen, InventoryResult<LecturaDeNginx> Resultado)>();
+
+        foreach (var origen in origenes)
         {
-            MostrarError(sitios.Error);
-            return;
+            lecturas.Add((origen, await _inventario.GetNginxLecturaAsync(origen).ConfigureAwait(true)));
         }
 
-        Tabla.ItemsSource = sitios.Value!
-            .Select(s => new Fila(
-                string.Join(", ", s.ServerNames),
-                string.Join(", ", s.ListenPorts),
-                s.DocumentRoot ?? "—",
-                s.ConfigFile ?? "—",
-                TipoDeSitio(s),
-                s.DocumentRoot is not null))
+        var logradas = lecturas.Where(l => l.Resultado.Success).Select(l => l.Resultado.Value!).ToList();
+
+        if (logradas.Count == 0)
+        {
+            MostrarAviso(AvisosDeNginx.Armar(lecturas, conErrores: false));
+            MostrarError(string.Join(
+                Environment.NewLine,
+                lecturas.Select(l => lecturas.Count > 1 ? $"{l.Origen.Rotulo}: {l.Resultado.Error}" : l.Resultado.Error)));
+
+            return false;
+        }
+
+        _columnaDeOrigen.Visibility = lecturas.Count > 1 || !lecturas[0].Origen.EsHost
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        var dominios = logradas
+            .SelectMany(l => DominiosDeNginx.Agrupar(l.Sitios).Select(d => (Lectura: l, Dominio: d)))
             .ToList();
 
+        var (entorno, avisosDelEntorno) = await LeerEntornoAsync(logradas).ConfigureAwait(true);
+        var comprobadas = new List<RutaComprobada>();
+
+        _arbol = dominios
+            .SelectMany(d => FilasDelDominio(d.Dominio, d.Lectura, entorno, comprobadas))
+            .ToList();
+
+        Pintar();
+
+        _columnaDeEstado.Visibility = entorno.Puertos is null ? Visibility.Collapsed : Visibility.Visible;
+
+        MostrarAviso(string.Join(
+            Environment.NewLine,
+            new[]
+                {
+                    AvisosDeNginx.Armar(lecturas),
+                    comprobadas.Count > 0
+                        ? $"Destinos de proxy: {ResolutorDeDestinosDeNginx.Resumen(comprobadas)}"
+                        : null,
+                }
+                .Concat(avisosDelEntorno)
+                .Where(texto => !string.IsNullOrWhiteSpace(texto))));
+
         MostrarResumen(
-            $"{sitios.Value!.Count} sitio(s) · doble clic para ver la configuración efectiva "
-            + "· sólo lectura");
+            $"{dominios.Count} dominio(s) · {dominios.Sum(d => d.Dominio.Sitios.Count)} server · "
+            + $"origen: {string.Join(", ", logradas.Select(l => l.Origen.Rotulo))} "
+            + "· doble clic en un server o una ruta para ver su ficha · botón derecho para el archivo y los registros");
+
+        return true;
     }
 
-    // El parser trae los puertos y la raíz, y nada más: un server block sin raíz puede ser un proxy
-    // inverso o una redirección, y el icono no lo afirma.
-    /// <summary>Qué tipo de sitio es, con lo que el inventario alcanza a saber.</summary>
-    /// <param name="sitio">El server block leído del servidor.</param>
-    private static string TipoDeSitio(NginxSite sitio) =>
-        sitio.DocumentRoot is null ? IconosPorOmision.Desconocido
-        : sitio.ListenPorts.Contains(PuertoSeguro) ? IconosDeLaInterfaz.SitioSeguro
-        : IconosDeLaInterfaz.SitioWeb;
-
-    private const int PuertoSeguro = 443;
-
-    private async Task VerConfiguracionAsync()
+    /// <summary>Lee lo que hace falta para comprobar los destinos y los certificados de los sitios: los puertos en escucha, los contenedores y los vencimientos.</summary>
+    /// <param name="logradas">Las lecturas de nginx que salieron bien.</param>
+    /// <returns>El entorno y una línea de aviso por cada lectura que falló; los destinos no se comprueban sin los puertos y los certificados no se consultan si ningún nginx corre en el host.</returns>
+    private async Task<(Entorno Entorno, IReadOnlyList<string> Avisos)> LeerEntornoAsync(
+        IReadOnlyList<LecturaDeNginx> logradas)
     {
-        if (Tabla.SelectedItem is not Fila elegida || elegida.Archivo.Length == 0)
+        var avisos = new List<string>();
+
+        var puertos = await _inventario.GetListeningPortsAsync().ConfigureAwait(true);
+
+        if (!puertos.Success)
         {
-            MostrarResumen("Elegí un sitio para ver su configuración.");
+            avisos.Add($"No se pudieron leer los puertos del servidor, así que no se comprueba si los destinos responden: {puertos.Error}");
+        }
+
+        IReadOnlyList<ContainerInfo> contenedores = [];
+
+        if (_inventario.CapacidadesDetectadas.Docker == ServiceState.Available
+            && await _inventario.GetContainersAsync().ConfigureAwait(true) is { Success: true } leidos)
+        {
+            contenedores = leidos.Value!;
+        }
+
+        IReadOnlyDictionary<string, CertificadoLeido>? certificados = null;
+
+        if (logradas.Any(l => l.Origen.EsHost))
+        {
+            var rutas = logradas
+                .Where(l => l.Origen.EsHost)
+                .SelectMany(l => l.Sitios)
+                .Where(s => s.EsSeguro)
+                .SelectMany(s => s.Certificados)
+                .ToList();
+
+            var consulta = await _inventario.GetCertificadosAsync(rutas).ConfigureAwait(true);
+
+            certificados = consulta.Success ? consulta.Value : new Dictionary<string, CertificadoLeido>();
+
+            if (!consulta.Success)
+            {
+                avisos.Add(consulta.Error ?? "No se pudieron leer los certificados.");
+            }
+        }
+
+        return (new Entorno(puertos.Success ? puertos.Value : null, contenedores, certificados, DateTimeOffset.UtcNow), avisos);
+    }
+
+    /// <summary>Las filas de un dominio: su cabecera y, por cada server, la fila de sus puertos con sus rutas debajo.</summary>
+    /// <param name="dominio">Los server que comparten nombre.</param>
+    /// <param name="lectura">La lectura de la que sale, con los <c>upstream</c> contra los que se resuelven los destinos.</param>
+    /// <param name="entorno">Los puertos, los contenedores y los certificados con que se comprueba cada fila.</param>
+    /// <param name="comprobadas">Recibe cada ruta cuyo destino se comprobó, para contar cuántas están rotas.</param>
+    /// <returns>Las filas en el orden en que se pintan, todas desplegadas.</returns>
+    private static List<Fila> FilasDelDominio(
+        DominioDeNginx dominio, LecturaDeNginx lectura, Entorno entorno, List<RutaComprobada> comprobadas)
+    {
+        var claveDelDominio = $"{lectura.Origen.Rotulo}\n{string.Join(' ', dominio.Nombres)}";
+
+        var filas = new List<Fila>
+        {
+            new(
+                dominio.Nombres.Count == 0 ? "—" : string.Join(", ", dominio.Nombres),
+                string.Empty,
+                string.Empty,
+                string.Empty,
+                lectura.Origen.Rotulo,
+                dominio.Sitios.Any(s => s.EsSeguro) ? IconosDeLaInterfaz.SitioSeguro
+                : dominio.Sitios.Any(EsConocido) ? IconosDeLaInterfaz.SitioWeb
+                : IconosPorOmision.Desconocido,
+                dominio.Sitios.Any(EsConocido),
+                null,
+                0,
+                lectura.Origen,
+                string.Empty,
+                GravedadDeSitio.Normal,
+                string.Empty,
+                GravedadDeSitio.Normal,
+                dominio.Sitios,
+                lectura)
+            {
+                EsDominio = true,
+                Clave = claveDelDominio,
+            },
+        };
+
+        foreach (var sitio in dominio.Sitios)
+        {
+            filas.AddRange(FilasDelServer(sitio, claveDelDominio, lectura, entorno, comprobadas));
+        }
+
+        return filas;
+    }
+
+    /// <summary>La fila de un server, rotulada con sus puertos, y debajo una por ruta; el que sólo redirige a HTTPS va sin rutas y con la redirección como destino.</summary>
+    /// <param name="sitio">El server.</param>
+    /// <param name="claveDelDominio">La clave del dominio del que cuelga.</param>
+    /// <param name="lectura">La lectura de la que sale.</param>
+    /// <param name="entorno">Los puertos, los contenedores y los certificados con que se comprueba cada fila.</param>
+    /// <param name="comprobadas">Recibe cada ruta cuyo destino se comprobó.</param>
+    /// <returns>La fila del server seguida de las de sus rutas.</returns>
+    private static List<Fila> FilasDelServer(
+        NginxSite sitio,
+        string claveDelDominio,
+        LecturaDeNginx lectura,
+        Entorno entorno,
+        List<RutaComprobada> comprobadas)
+    {
+        var redirige = DominiosDeNginx.RedirigeAHttps(sitio);
+        var rutas = redirige ? [] : RutasDelServer(sitio, lectura, entorno);
+
+        comprobadas.AddRange(rutas.Select(r => r.Comprobada).OfType<RutaComprobada>());
+
+        var vencimiento = CertificadosDeNginx.Evaluar(
+            sitio, lectura.Origen.EsHost ? entorno.Certificados : null, entorno.Ahora);
+
+        var claveDelServer = $"{claveDelDominio}\n{sitio.Id}";
+
+        var filas = new List<Fila>
+        {
+            new(
+                redirige ? $"{TextoDePuertos(sitio)} → https" : TextoDePuertos(sitio),
+                redirige ? DominiosDeNginx.TextoDeRedireccion(sitio) : string.Empty,
+                sitio.DocumentRoot ?? "—",
+                sitio.ConfigFile ?? "—",
+                string.Empty,
+                TipoDeSitio(sitio),
+                EsConocido(sitio),
+                sitio.ConfigFile,
+                sitio.LineaDeInicio,
+                lectura.Origen,
+                vencimiento.Texto,
+                vencimiento.Gravedad,
+                string.Empty,
+                GravedadDeSitio.Normal,
+                [sitio],
+                lectura)
+            {
+                Clave = rutas.Count > 0 ? claveDelServer : null,
+                Padres = [claveDelDominio],
+                Sangria = SangriaPorNivel,
+                Ayuda = sitio.ServerNames.Count == 0 ? null : $"server_name {string.Join(' ', sitio.ServerNames)}",
+            },
+        };
+
+        filas.AddRange(rutas.Select(ruta => new Fila(
+            ruta.Ruta,
+            ruta.Destino,
+            string.Empty,
+            string.Empty,
+            string.Empty,
+            string.Empty,
+            false,
+            sitio.ConfigFile,
+            sitio.LineaDeInicio,
+            lectura.Origen,
+            string.Empty,
+            GravedadDeSitio.Normal,
+            ruta.Comprobada?.Texto ?? "—",
+            ruta.Comprobada?.Gravedad ?? GravedadDeSitio.Normal,
+            [sitio],
+            lectura)
+        {
+            Padres = [claveDelDominio, claveDelServer],
+            Sangria = 2 * SangriaPorNivel,
+        }));
+
+        return filas;
+    }
+
+    /// <summary>Las rutas de un server: el <c>return</c> que declara fuera de sus locations y cada location, con su destino comprobado.</summary>
+    /// <param name="sitio">El server.</param>
+    /// <param name="lectura">La lectura de la que sale, con los <c>upstream</c>.</param>
+    /// <param name="entorno">Los puertos y los contenedores contra los que se comprueban los destinos.</param>
+    /// <returns>Las rutas en el orden de la configuración; vacía si el server no declara ninguna.</returns>
+    private static List<(string Ruta, string Destino, RutaComprobada? Comprobada)> RutasDelServer(
+        NginxSite sitio, LecturaDeNginx lectura, Entorno entorno)
+    {
+        var rutas = new List<(string Ruta, string Destino, RutaComprobada? Comprobada)>();
+
+        if (sitio.Retorno is not null)
+        {
+            rutas.Add(("(todas)", DominiosDeNginx.TextoDeRetorno(sitio.Retorno), null));
+        }
+
+        rutas.AddRange(sitio.Locations.Select(l => (
+            DominiosDeNginx.TextoDeRuta(l),
+            DominiosDeNginx.TextoDeDestino(l, lectura.Configuracion.Upstreams),
+            ComprobarLocation(l, lectura, entorno))));
+
+        return rutas;
+    }
+
+    /// <summary>Comprueba a dónde manda un location lo que recibe, si lo manda a un servidor.</summary>
+    /// <param name="location">El location.</param>
+    /// <param name="lectura">La lectura de la que sale, con los <c>upstream</c> y el origen de nginx.</param>
+    /// <param name="entorno">Los puertos y los contenedores contra los que se comprueba.</param>
+    /// <returns>La comprobación; null si el location no hace <c>proxy_pass</c>, <c>fastcgi_pass</c> o <c>grpc_pass</c> o si no se pudieron leer los puertos.</returns>
+    private static RutaComprobada? ComprobarLocation(LocationDeNginx location, LecturaDeNginx lectura, Entorno entorno) =>
+        entorno.Puertos is { } puertos && location.Directiva is "proxy_pass" or "fastcgi_pass" or "grpc_pass"
+            ? ResolutorDeDestinosDeNginx.Comprobar(
+                DestinoDeNginx.Resolver(location.Destino, lectura.Configuracion.Upstreams),
+                puertos,
+                entorno.Contenedores,
+                !lectura.Origen.EsHost)
+            : null;
+
+    /// <summary>El nginx sobre el que actúan los botones: el de la fila elegida o, si hay uno solo, ese.</summary>
+    /// <returns>El origen; null si hay varios y ninguna fila está elegida.</returns>
+    private OrigenDeNginx? OrigenParaActuar() =>
+        Tabla.SelectedItem is Fila elegida ? elegida.OrigenLeido
+        : _origenesConsultados.Count == 1 ? _origenesConsultados[0]
+        : null;
+
+    /// <summary>Prueba la configuración del nginx elegido y muestra lo que respondió.</summary>
+    private async Task ValidarAsync()
+    {
+        if (Window.GetWindow(this) is not { } ventana)
+        {
             return;
         }
 
-        using var _t = Trabajando($"Leyendo {elegida.Archivo}…");
+        if (OrigenParaActuar() is not { } origen)
+        {
+            MostrarResumen("Hay varios nginx: elegí una fila para saber en cuál probar la configuración.");
+            return;
+        }
 
-        var config = await _inventario
-            .GetNginxConfigAsync(elegida.Archivo).ConfigureAwait(true);
+        await ValidarAsync(origen, ventana).ConfigureAwait(true);
+    }
+
+    /// <summary>Prueba la configuración de un nginx y muestra lo que respondió.</summary>
+    /// <param name="origen">El nginx que se prueba.</param>
+    /// <param name="dueno">La ventana sobre la que se muestra la salida.</param>
+    internal async Task ValidarAsync(OrigenDeNginx origen, Window dueno)
+    {
+        if (_control is null)
+        {
+            return;
+        }
+
+        ResultadoDeNginx resultado;
+
+        using (Trabajando($"Probando la configuración de nginx ({origen.Rotulo})…"))
+        {
+            resultado = await _control.ValidarAsync(origen).ConfigureAwait(true);
+        }
+
+        TextViewerWindow.MostrarSalida(dueno, $"nginx -t · {origen.Rotulo}", resultado.Salida);
+    }
+
+    /// <summary>Recarga la configuración del nginx elegido.</summary>
+    private async Task RecargarAsync()
+    {
+        if (Window.GetWindow(this) is not { } ventana)
+        {
+            return;
+        }
+
+        if (OrigenParaActuar() is not { } origen)
+        {
+            MostrarResumen("Hay varios nginx: elegí una fila para saber en cuál recargar la configuración.");
+            return;
+        }
+
+        await RecargarAsync(origen, ventana).ConfigureAwait(true);
+    }
+
+    /// <summary>Recarga la configuración de un nginx después de mostrar el comando y confirmarlo; si la recarga sale bien vuelve a leer el panel.</summary>
+    /// <param name="origen">El nginx que se recarga.</param>
+    /// <param name="dueno">La ventana sobre la que se pregunta y se muestra la salida.</param>
+    /// <returns>Verdadero si se recargó.</returns>
+    internal async Task<bool> RecargarAsync(OrigenDeNginx origen, Window dueno)
+    {
+        if (_control is null)
+        {
+            return false;
+        }
+
+        var confirmado = Dialogos.Confirmar(
+            dueno,
+            "¿Recargar nginx?",
+            $"Se va a probar la configuración y, sólo si es válida, recargarla en {origen.Rotulo}. Comando:"
+            + $"{Environment.NewLine}{ControlDeNginx.ComandoDeRecarga(origen, _inventario.NginxResuelto)}",
+            "Recargar",
+            destructivo: true);
+
+        if (!confirmado)
+        {
+            return false;
+        }
+
+        ResultadoDeNginx resultado;
+
+        using (Trabajando($"Recargando nginx ({origen.Rotulo})…"))
+        {
+            resultado = await _control.RecargarAsync(origen).ConfigureAwait(true);
+        }
+
+        TextViewerWindow.MostrarSalida(
+            dueno,
+            resultado.Correcto ? $"nginx recargado · {origen.Rotulo}" : $"nginx no se recargó · {origen.Rotulo}",
+            resultado.Salida);
+
+        if (resultado.Correcto)
+        {
+            await RefrescarAsync().ConfigureAwait(true);
+        }
+
+        return resultado.Correcto;
+    }
+
+    /// <summary>El menú de la fila elegida: la ficha del dominio y el archivo del server, y los registros de sus server.</summary>
+    /// <returns>El menú; null si no hay fila elegida o no hay nada que ofrecer.</returns>
+    private ContextMenu? MenuDeFila()
+    {
+        if (Tabla.SelectedItem is not Fila elegida || Window.GetWindow(this) is not { } ventana)
+        {
+            return null;
+        }
+
+        var menu = new ContextMenu();
+        var texto = (Brush)FindResource("Texto");
+
+        if (!elegida.EsDominio)
+        {
+            menu.Items.Add(MenuIconos.Item("Ver la ficha del dominio…", () => AbrirFicha(elegida), destacado: true));
+
+            if (elegida.RutaDelArchivo is not null)
+            {
+                menu.Items.Add(MenuIconos.Item(
+                    "Ver el archivo",
+                    () => _ = VerArchivoAsync(elegida, ventana, MostrarResumen),
+                    icono: IconosDeLaInterfaz.ArchivoTexto,
+                    color: texto));
+            }
+        }
+
+        var registros = ItemsDeRegistros(elegida, ventana, MostrarResumen);
+
+        if (registros.Count > 0 && menu.Items.Count > 0)
+        {
+            menu.Items.Add(new Separator());
+        }
+
+        foreach (var item in registros)
+        {
+            menu.Items.Add(item);
+        }
+
+        return menu.Items.Count == 0 ? null : menu;
+    }
+
+    /// <summary>Un acceso por cada registro que declaran los server de la fila, sin repetir la ruta.</summary>
+    /// <param name="fila">La fila: un dominio ofrece los registros de todos sus server.</param>
+    /// <param name="dueno">La ventana sobre la que se abre el visor.</param>
+    /// <param name="avisar">Muestra por qué no se pudo abrir un registro.</param>
+    /// <returns>Los accesos; vacía si no hay canal con el servidor o los server no declaran registros.</returns>
+    internal List<MenuItem> ItemsDeRegistros(Fila fila, Window dueno, Action<string> avisar)
+    {
+        if (_canal is null)
+        {
+            return [];
+        }
+
+        var registros = fila.Sitios
+            .SelectMany(s => s.Registros.Select(r => (Sitio: s, Registro: r)))
+            .DistinctBy(p => (p.Registro.Clase, p.Registro.Ruta))
+            .OrderBy(p => p.Registro.Clase)
+            .ToList();
+
+        return registros
+            .Select(p =>
+            {
+                var igualesDeLaClase = registros.Count(otro => otro.Registro.Clase == p.Registro.Clase);
+                var nombre = p.Registro.Clase == ClaseDeRegistroDeNginx.Accesos ? "Registro de accesos" : "Registro de errores";
+
+                return MenuIconos.Item(
+                    igualesDeLaClase > 1 ? $"{nombre}: {p.Registro.Ruta}" : nombre,
+                    () => AbrirRegistro(fila, p.Sitio, p.Registro, dueno, avisar),
+                    icono: IconosDeLaInterfaz.ArchivoRegistro,
+                    color: (Brush)FindResource("Texto"));
+            })
+            .ToList();
+    }
+
+    /// <summary>Abre el visor de un registro del server: el archivo, o el registro del contenedor si nginx escribe en la salida estándar.</summary>
+    /// <param name="fila">La fila elegida, con el nginx del que sale.</param>
+    /// <param name="sitio">El server que declara el registro.</param>
+    /// <param name="registro">El registro elegido.</param>
+    /// <param name="dueno">La ventana sobre la que se abre el visor.</param>
+    /// <param name="avisar">Muestra por qué no se pudo abrir.</param>
+    private async void AbrirRegistro(
+        Fila fila, NginxSite sitio, RegistroDeNginx registro, Window dueno, Action<string> avisar)
+    {
+        var contenedor = fila.OrigenLeido.Contenedor;
+
+        if (contenedor is not null && !ControlDeDocker.EsNombreValido(contenedor))
+        {
+            avisar($"«{contenedor}» no parece un nombre de contenedor y no se envió nada.");
+            return;
+        }
+
+        if (registro.EsSalidaEstandar || await ResuelveASalidaEstandarAsync(contenedor, registro.Ruta).ConfigureAwait(true))
+        {
+            if (contenedor is null || _docker is null)
+            {
+                avisar("Este registro va a la salida estándar de nginx y en el host no hay un archivo que abrir.");
+                return;
+            }
+
+            VisorDeRegistroWindow.Mostrar(dueno, new RegistroDeContenedor(_docker, contenedor));
+            return;
+        }
+
+        var plan = RegistrosDeNginx.Planificar(sitio, registro, fila.Lectura.Sitios);
+        var dominio = sitio.NombresDeHost.FirstOrDefault()
+                      ?? (sitio.ServerNames.Count == 0 ? "—" : string.Join(", ", sitio.ServerNames));
+
+        VisorDeRegistroWindow.Mostrar(dueno, new RegistroDeSitioDeNginx(_canal, dominio, plan, contenedor));
+    }
+
+    /// <summary>Averigua, con un solo viaje al servidor, si la ruta del registro dentro del contenedor termina en la salida estándar de nginx.</summary>
+    /// <param name="contenedor">El contenedor de nginx con el nombre ya validado; null si nginx corre en el host.</param>
+    /// <param name="ruta">La ruta del registro dentro del contenedor.</param>
+    /// <returns>Verdadero si el enlace apunta a la salida estándar; falso si es un archivo, no hay canal o no se pudo resolver.</returns>
+    private async Task<bool> ResuelveASalidaEstandarAsync(string? contenedor, string ruta)
+    {
+        if (contenedor is null || _canal is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var comando = RegistrosDeNginx.ComandoDeResolucion(ruta, contenedor);
+            var (ok, salida, _) = await _canal.RunWithSudoAsync(comando, 20).ConfigureAwait(false);
+
+            return ok && RegistrosDeNginx.ResuelveASalidaEstandar(salida);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.IO.IOException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>La clave del icono del sitio: candado si declara TLS, sitio web si tiene raíz o locations con acción y desconocido si no.</summary>
+    /// <param name="sitio">El server block leído del servidor.</param>
+    /// <returns>La clave del icono.</returns>
+    private static string TipoDeSitio(NginxSite sitio) =>
+        sitio.EsSeguro ? IconosDeLaInterfaz.SitioSeguro
+        : EsConocido(sitio) ? IconosDeLaInterfaz.SitioWeb
+        : IconosPorOmision.Desconocido;
+
+    /// <summary>Si se sabe qué sirve el server: atiende TLS, tiene raíz o algún location con acción.</summary>
+    /// <param name="sitio">El server block leído del servidor.</param>
+    /// <returns>Verdadero si su icono se pinta con énfasis.</returns>
+    private static bool EsConocido(NginxSite sitio) =>
+        sitio.EsSeguro
+        || sitio.DocumentRoot is not null
+        || sitio.Locations.Any(l => l.Directiva is not null);
+
+    /// <summary>El texto de la columna Puertos: cada puerto o socket una vez, marcando el server por omisión.</summary>
+    /// <param name="sitio">El server block leído del servidor.</param>
+    /// <returns>Los puertos separados por comas; «—» si el sitio no tiene escuchas legibles.</returns>
+    private static string TextoDePuertos(NginxSite sitio)
+    {
+        var textos = sitio.Escuchas
+            .GroupBy(e => e.Puerto == 0 ? e.Direccion ?? "—" : $"{e.Puerto}")
+            .Select(g => g.Any(e => e.PorOmision) ? $"{g.Key} (por omisión)" : g.Key)
+            .ToList();
+
+        return textos.Count == 0 ? "—" : string.Join(", ", textos);
+    }
+
+    /// <summary>Abre el archivo del server de la fila, posicionado en la línea donde empieza el server.</summary>
+    /// <param name="fila">La fila del server o de una de sus rutas.</param>
+    /// <param name="dueno">La ventana sobre la que se abre el visor.</param>
+    /// <param name="avisar">Muestra por qué no se pudo abrir.</param>
+    internal async Task VerArchivoAsync(Fila fila, Window dueno, Action<string> avisar)
+    {
+        if (fila.RutaDelArchivo is not { Length: > 0 } ruta)
+        {
+            avisar("nginx no informa en qué archivo está este server.");
+            return;
+        }
+
+        InventoryResult<string> config;
+
+        using (Trabajando($"Leyendo {ruta}…"))
+        {
+            config = await _inventario.GetNginxConfigAsync(ruta, fila.OrigenLeido).ConfigureAwait(true);
+        }
 
         if (!config.Success)
         {
-            MostrarError(config.Error);
+            avisar(config.Error ?? $"No se pudo leer {ruta}.");
             return;
         }
 
-        if (Window.GetWindow(this) is { } ventana)
-        {
-            TextViewerWindow.Mostrar(ventana, "Configuración efectiva de nginx", config.Value!);
-        }
+        TextViewerWindow.Mostrar(dueno, $"Archivo: {ruta}", config.Value!, fila.LineaDelServer);
     }
 }
 
@@ -1704,6 +2889,9 @@ public sealed class SupervisorPanel : PanelInventario
         return menu;
     }
 
+    /// <summary>Inicia, detiene o reinicia un proceso de supervisord después de confirmarlo; si falla avisa con un diálogo sin tocar la tabla, y la refresca igual porque la acción pudo haber cambiado algo.</summary>
+    /// <param name="accion">Qué se hace.</param>
+    /// <param name="proceso">La fila del proceso.</param>
     private async Task EjecutarAsync(AccionDeProceso accion, Fila proceso)
     {
         if (Window.GetWindow(this) is not { } ventana)
@@ -1731,14 +2919,17 @@ public sealed class SupervisorPanel : PanelInventario
             return;
         }
 
-        using var _t = Trabajando($"{Verbo}ando «{proceso.Proceso}»…");
+        InventoryResult<string> r;
 
-        var r = await _control.EjecutarAsync(accion, proceso.Proceso).ConfigureAwait(true);
+        using (Trabajando($"{Verbo}ando «{proceso.Proceso}»…"))
+        {
+            r = await _control.EjecutarAsync(accion, proceso.Proceso).ConfigureAwait(true);
+        }
 
         if (!r.Success)
         {
-            MostrarError(r.Error);
-            return;
+            Dialogos.Advertir(
+                ventana, $"No se pudo {verbo} el proceso", r.Error ?? "supervisord no contestó.");
         }
 
         await RefrescarAsync().ConfigureAwait(true);
@@ -2055,7 +3246,9 @@ public sealed class PuertosPanel : PanelInventario
     }
 
     /// <summary>La fila del DataGrid que contiene este elemento, si hay alguna.</summary>
-    private static DataGridRow? FilaQueContiene(DependencyObject? origen)
+    /// <param name="origen">El elemento visual desde el que se sube.</param>
+    /// <returns>La fila; null si el elemento no está dentro de ninguna.</returns>
+    internal static DataGridRow? FilaQueContiene(DependencyObject? origen)
     {
         while (origen is not null and not DataGridRow)
         {
@@ -2212,7 +3405,7 @@ public sealed class PuertosPanel : PanelInventario
             {
                 var app = AplicacionesConocidas.Reconocer(p.Process);
 
-                var contenedor = contenedores.GetValueOrDefault(p.Port);
+                var contenedor = PuertosDeContenedores.ContenedorDeLaFila(p.Process, p.Port, contenedores);
 
                 return new Fila(
                     p.Port.ToString(),
@@ -2365,11 +3558,8 @@ public sealed class RegistroDeProcesoSupervisado(
 /// <param name="control">Lee y sigue el registro.</param>
 /// <param name="destino">El stack, con los archivos con que se levantó.</param>
 [SupportedOSPlatform("windows")]
-public sealed class RegistroDelStack(ControlDeDocker control, DestinoDeCompose destino) : IFuenteDeRegistro
+public sealed class RegistroDelStack(ControlDeDocker control, DestinoDeCompose destino) : IFuenteAcotable
 {
-    /// <summary>Cuántas líneas por servicio se leen al abrir.</summary>
-    private const int LineasAlAbrir = 200;
-
     /// <inheritdoc />
     public string Titulo => $"Registro del stack {destino.Proyecto}";
 
@@ -2377,12 +3567,36 @@ public sealed class RegistroDelStack(ControlDeDocker control, DestinoDeCompose d
     public string? PorQueNoSigue { get; private set; }
 
     /// <inheritdoc />
+    public OpcionesDeRegistro Opciones { get; set; } = new();
+
+    /// <inheritdoc />
+    public bool SeguirIncluyeLoPrevio => control.PuedeSeguirRegistro;
+
+    /// <inheritdoc />
     public Task<InventoryResult<string>> LeerAsync(CancellationToken ct = default) =>
-        control.LeerRegistroDelStackAsync(destino, LineasAlAbrir, ct);
+        control.LeerRegistroDelStackAsync(destino, Opciones, ct);
 
     /// <inheritdoc />
     public Task<IReadOnlyList<ArchivoSeguido>> ArchivosAsync(CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<ArchivoSeguido>>([]);
+        Task.FromResult<IReadOnlyList<ArchivoSeguido>>(
+        [
+            new ArchivoSeguido(
+                $"docker compose logs · {destino.Proyecto}", null, "stdout y stderr de los servicios"),
+        ]);
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<string>> ServiciosAsync(CancellationToken ct = default)
+    {
+        var leido = await control.LeerStackAsync(destino.Proyecto, ct).ConfigureAwait(false);
+
+        return leido.Value?
+                   .Select(s => s.Servicio)
+                   .Where(ControlDeDocker.EsNombreValido)
+                   .Distinct(StringComparer.Ordinal)
+                   .Order(StringComparer.Ordinal)
+                   .ToList()
+               ?? [];
+    }
 
     /// <inheritdoc />
     public async Task<IAsyncDisposable?> SeguirAsync(
@@ -2398,7 +3612,59 @@ public sealed class RegistroDelStack(ControlDeDocker control, DestinoDeCompose d
         }
 
         return await control
-            .SeguirRegistroDelStackAsync(destino, onLinea, onCerrado, ct)
+            .SeguirRegistroDelStackAsync(destino, onLinea, onCerrado, ct, Opciones)
+            .ConfigureAwait(false);
+    }
+}
+
+/// <summary>El registro de un contenedor: se lee con <c>docker logs</c> y se sigue con <c>logs -f</c>, acotado por cantidad, ventana de tiempo, marcas de hora y texto.</summary>
+/// <param name="control">Lee y sigue el registro.</param>
+/// <param name="contenedor">El nombre del contenedor.</param>
+[SupportedOSPlatform("windows")]
+public sealed class RegistroDeContenedor(ControlDeDocker control, string contenedor) : IFuenteAcotable
+{
+    /// <inheritdoc />
+    public string Titulo => $"Registro de {contenedor}";
+
+    /// <inheritdoc />
+    public string? PorQueNoSigue { get; private set; }
+
+    /// <inheritdoc />
+    public OpcionesDeRegistro Opciones { get; set; } = new();
+
+    /// <inheritdoc />
+    public bool SeguirIncluyeLoPrevio => control.PuedeSeguirRegistro;
+
+    /// <inheritdoc />
+    public Task<InventoryResult<string>> LeerAsync(CancellationToken ct = default) =>
+        control.LeerRegistroDeContenedorAsync(contenedor, Opciones, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ArchivoSeguido>> ArchivosAsync(CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<ArchivoSeguido>>(
+        [
+            new ArchivoSeguido($"docker logs · {contenedor}", null, "stdout y stderr del contenedor"),
+        ]);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<string>> ServiciosAsync(CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
+
+    /// <inheritdoc />
+    public async Task<IAsyncDisposable?> SeguirAsync(
+        Action<string> onLinea, Action<string?> onCerrado, CancellationToken ct = default)
+    {
+        if (!control.PuedeSeguirRegistro)
+        {
+            PorQueNoSigue =
+                "Esta sesión no tiene abierto el canal de registro en vivo: volvé a conectar la "
+                + "pestaña.";
+
+            return null;
+        }
+
+        return await control
+            .SeguirRegistroAsync(contenedor, onLinea, onCerrado, ct, Opciones)
             .ConfigureAwait(false);
     }
 }
@@ -2417,6 +3683,8 @@ public sealed class RecursosDeDockerPanel : PanelInventario
     /// <param name="Detalle">Quién lo usa, desde cuándo o cuánto se puede liberar.</param>
     /// <param name="EsCabecera">Si es la cabecera de una clase.</param>
     /// <param name="Sangria">Cuánto se corre el nombre para colgar de su cabecera.</param>
+    /// <param name="Recurso">El recurso de la fila; null en las cabeceras.</param>
+    /// <param name="Clase">La clase de la cabecera; null en las filas de recurso.</param>
     public sealed record Fila(
         string Nombre,
         string Icono,
@@ -2426,7 +3694,9 @@ public sealed class RecursosDeDockerPanel : PanelInventario
         string Tamano,
         string Detalle,
         bool EsCabecera,
-        double Sangria);
+        double Sangria,
+        RecursoDeDocker? Recurso = null,
+        ClaseDeRecurso? Clase = null);
 
     /// <summary>Lo que se muestra de una clase: cuántos hay, cuántos sin uso, cuánto ocupan y cuánto se podría liberar.</summary>
     /// <param name="Clase">La clase.</param>
@@ -2453,6 +3723,7 @@ public sealed class RecursosDeDockerPanel : PanelInventario
     private const double SangriaDeRecurso = 20;
 
     private readonly ControlDeDocker _control;
+    private readonly string _servidor;
     private readonly WrapPanel _tarjetas = new();
     private readonly TextBlock _fallas = new()
     {
@@ -2462,11 +3733,15 @@ public sealed class RecursosDeDockerPanel : PanelInventario
     };
 
     /// <summary>Crea el panel con sus columnas y el lugar de las tarjetas de resumen.</summary>
-    /// <param name="control">Lee los recursos del servidor.</param>
-    public RecursosDeDockerPanel(ControlDeDocker control)
+    /// <param name="control">Lee los recursos del servidor y ejecuta las limpiezas.</param>
+    /// <param name="servidor">El nombre del servidor, para los avisos de confirmación.</param>
+    public RecursosDeDockerPanel(ControlDeDocker control, string servidor = "el servidor")
         : base("Recursos de Docker")
     {
         _control = control;
+        _servidor = servidor;
+
+        Tabla.CanUserSortColumns = false;
 
         ColumnaDeNombre();
         ColumnaDeEstado();
@@ -2481,6 +3756,166 @@ public sealed class RecursosDeDockerPanel : PanelInventario
 
         _fallas.SetResourceReference(TextBlock.ForegroundProperty, "Destructivo");
         PonerBarra(new StackPanel { Children = { _tarjetas, _fallas } });
+
+        Tabla.PreviewMouseRightButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject origen
+                && PuertosPanel.FilaQueContiene(origen) is { } fila)
+            {
+                fila.IsSelected = true;
+            }
+        };
+
+        Tabla.ContextMenuOpening += (_, e) =>
+        {
+            var menu = MenuDeLaFila();
+
+            if (menu is null)
+            {
+                e.Handled = true;
+                return;
+            }
+
+            Tabla.ContextMenu = menu;
+        };
+    }
+
+    /// <summary>El menú de la fila elegida: copiar el comando y borrar una imagen o un volumen sin uso, o vaciar la caché desde su cabecera.</summary>
+    /// <returns>El menú; null si la fila no ofrece nada.</returns>
+    private ContextMenu? MenuDeLaFila()
+    {
+        if (Tabla.SelectedItem is not Fila fila)
+        {
+            return null;
+        }
+
+        var texto = (Brush)FindResource("Texto");
+
+        if (fila is { EsCabecera: true, Clase: ClaseDeRecurso.Cache })
+        {
+            return new ContextMenu
+            {
+                Items =
+                {
+                    MenuIconos.Item(
+                        "Copiar comando", () => Copiar(ComandosDeLimpieza.LimpiarCache),
+                        icono: IconosDeLaInterfaz.CopiarTodo, color: texto),
+                    new Separator(),
+                    MenuIconos.Item(
+                        "Limpiar la caché de compilación…", () => _ = LimpiarCacheAsync(),
+                        icono: IconosDeLaInterfaz.Eliminar, color: (Brush)FindResource("Destructivo")),
+                },
+            };
+        }
+
+        if (fila.Recurso is not { } recurso || ComandosDeLimpieza.Armar(recurso) is not { } comando)
+        {
+            return null;
+        }
+
+        var etiqueta = recurso.Clase == ClaseDeRecurso.Imagen ? "imagen" : "volumen";
+
+        return new ContextMenu
+        {
+            Items =
+            {
+                MenuIconos.Item(
+                    "Copiar comando", () => Copiar(comando),
+                    icono: IconosDeLaInterfaz.CopiarTodo, color: texto),
+                new Separator(),
+                MenuIconos.Item(
+                    $"Borrar {etiqueta}…", () => _ = BorrarAsync(recurso, comando, etiqueta),
+                    icono: IconosDeLaInterfaz.Eliminar, color: (Brush)FindResource("Destructivo")),
+            },
+        };
+    }
+
+    /// <summary>Copia un comando al portapapeles y lo dice en el resumen.</summary>
+    /// <param name="comando">El comando.</param>
+    private void Copiar(string comando)
+    {
+        try
+        {
+            System.Windows.Clipboard.SetText(comando);
+            MostrarResumen($"Copiado: {comando}");
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+        }
+    }
+
+    /// <summary>Pide confirmar el borrado de una imagen o un volumen, lo ejecuta y vuelve a medir.</summary>
+    /// <param name="recurso">La imagen o el volumen.</param>
+    /// <param name="comando">El comando que se va a ejecutar, que la confirmación muestra.</param>
+    /// <param name="etiqueta">«imagen» o «volumen».</param>
+    private async Task BorrarAsync(RecursoDeDocker recurso, string comando, string etiqueta)
+    {
+        if (Window.GetWindow(this) is not { } ventana)
+        {
+            return;
+        }
+
+        var confirmado = Dialogos.Confirmar(
+            ventana,
+            $"Borrar {etiqueta}",
+            ComandosDeLimpieza.Confirmacion(recurso, comando, _servidor),
+            "Borrar",
+            destructivo: true);
+
+        if (!confirmado)
+        {
+            return;
+        }
+
+        await LimpiarYRefrescarAsync(
+            ventana, $"Borrando {etiqueta}…", () => _control.BorrarRecursoAsync(recurso)).ConfigureAwait(true);
+    }
+
+    /// <summary>Pide confirmar el vaciado de la caché de compilación, lo ejecuta y vuelve a medir.</summary>
+    private async Task LimpiarCacheAsync()
+    {
+        if (Window.GetWindow(this) is not { } ventana)
+        {
+            return;
+        }
+
+        var confirmado = Dialogos.Confirmar(
+            ventana,
+            "Limpiar la caché de compilación",
+            ComandosDeLimpieza.ConfirmacionDeLaCache(_servidor),
+            "Limpiar",
+            destructivo: true);
+
+        if (!confirmado)
+        {
+            return;
+        }
+
+        await LimpiarYRefrescarAsync(
+            ventana, "Vaciando la caché de compilación…", () => _control.LimpiarCacheAsync()).ConfigureAwait(true);
+    }
+
+    /// <summary>Ejecuta una limpieza con la tabla ocupada, avisa si falló y vuelve a medir los recursos, porque la acción pudo haber cambiado algo aunque haya fallado.</summary>
+    /// <param name="ventana">La ventana sobre la que se avisa.</param>
+    /// <param name="mensaje">Lo que se dice mientras corre.</param>
+    /// <param name="limpieza">La limpieza que se ejecuta.</param>
+    private async Task LimpiarYRefrescarAsync(
+        Window ventana, string mensaje, Func<Task<InventoryResult<string>>> limpieza)
+    {
+        InventoryResult<string> resultado;
+
+        using (Trabajando(mensaje))
+        {
+            resultado = await limpieza().ConfigureAwait(true);
+        }
+
+        if (!resultado.Success)
+        {
+            Dialogos.Advertir(
+                ventana, "No se pudo completar la limpieza", resultado.Error ?? "Docker no contestó.");
+        }
+
+        await RefrescarAsync().ConfigureAwait(true);
     }
 
     /// <summary>Vuelve a medir los recursos en el servidor.</summary>
@@ -2648,7 +4083,8 @@ public sealed class RecursosDeDockerPanel : PanelInventario
                 resumen.Clase == ClaseDeRecurso.Red ? string.Empty : DockerPanel.Tamano(resumen.Bytes),
                 resumen.Recuperable > 0 ? $"se pueden liberar {DockerPanel.Tamano(resumen.Recuperable)}" : string.Empty,
                 EsCabecera: true,
-                Sangria: 0));
+                Sangria: 0,
+                Clase: resumen.Clase));
 
             foreach (var recurso in EnOrden(recursos.Recursos, resumen.Clase))
             {
@@ -2663,7 +4099,8 @@ public sealed class RecursosDeDockerPanel : PanelInventario
                     recurso.Bytes is { } bytes ? DockerPanel.Tamano(bytes) : "—",
                     recurso.Detalle,
                     EsCabecera: false,
-                    Sangria: SangriaDeRecurso));
+                    Sangria: SangriaDeRecurso,
+                    Recurso: recurso));
             }
         }
 

@@ -2,7 +2,9 @@ using System.Runtime.Versioning;
 using System.Windows;
 using System.Windows.Controls;
 using CafManagerConection.App.Bootstrap;
+using CafManagerConection.App.Services;
 using CafManagerConection.Domain.Connections;
+using CafManagerConection.Ssh;
 
 namespace CafManagerConection.App.Views;
 
@@ -19,18 +21,28 @@ public partial class TunnelEditorWindow : Window
     private readonly CompositionRoot _root;
     private readonly Guid _conexionId;
     private readonly Sugerencia? _sugerencia;
+    private readonly IReadOnlyList<TunnelHost>? _anfitriones;
 
     private SshTunnel? _elegido;
 
     /// <summary>El túnel que se creó en esta ventana, o null si no se creó ninguno.</summary>
     public SshTunnel? Creado { get; private set; }
 
+    /// <summary>Crea el editor de los túneles de una conexión.</summary>
+    /// <param name="root">Raíz de composición con los repositorios.</param>
+    /// <param name="conexionId">Conexión a la que pertenecen los túneles.</param>
+    /// <param name="sugerencia">Valores con los que abrir el formulario, o null para abrirlo vacío.</param>
+    /// <param name="anfitriones">Anfitriones de las sesiones abiertas de la conexión, o null si no hay ninguna.</param>
     public TunnelEditorWindow(
-        CompositionRoot root, Guid conexionId, Sugerencia? sugerencia = null)
+        CompositionRoot root,
+        Guid conexionId,
+        Sugerencia? sugerencia = null,
+        IReadOnlyList<TunnelHost>? anfitriones = null)
     {
         _root = root;
         _conexionId = conexionId;
         _sugerencia = sugerencia;
+        _anfitriones = anfitriones;
 
         InitializeComponent();
 
@@ -38,6 +50,9 @@ public partial class TunnelEditorWindow : Window
         {
             await CargarAsync().ConfigureAwait(true);
             Prellenar();
+
+            _nombre.Focus();
+            _nombre.SelectAll();
         };
     }
 
@@ -57,9 +72,6 @@ public partial class TunnelEditorWindow : Window
         _hostRemoto.Text = s.HostRemoto;
         _puertoRemoto.Text = s.PuertoRemoto.ToString();
         _autoIniciar.IsChecked = s.AutoIniciar;
-
-        _nombre.Focus();
-        _nombre.SelectAll();
     }
 
     private async Task CargarAsync()
@@ -93,9 +105,13 @@ public partial class TunnelEditorWindow : Window
         _autoIniciar.IsChecked = fila.Tunel.AutoStart;
     }
 
+    /// <summary>Guarda el túnel del formulario: lo actualiza si hay uno elegido y lo crea si no.</summary>
+    /// <param name="sender">El botón de guardar.</param>
+    /// <param name="e">Datos del clic, que acá no se usan.</param>
     private async void AlGuardar(object sender, RoutedEventArgs e)
     {
         _error.Visibility = Visibility.Collapsed;
+        Avisar(null);
 
         var nombre = _nombre.Text.Trim();
         var hostRemoto = _hostRemoto.Text.Trim();
@@ -120,8 +136,16 @@ public partial class TunnelEditorWindow : Window
 
         try
         {
+            string? aviso = null;
+
             if (_elegido is { } existente)
             {
+                if (ReenvioDelTunel.EstaActivo(_anfitriones, existente.Id)
+                    && ReenvioDelTunel.CambiaElReenvio(existente, local, hostRemoto, remoto))
+                {
+                    aviso = ReenvioDelTunel.AvisoDeCambio(nombre);
+                }
+
                 existente.Name = nombre;
                 existente.LocalPort = local;
                 existente.RemoteHost = hostRemoto;
@@ -144,6 +168,7 @@ public partial class TunnelEditorWindow : Window
 
             Limpiar();
             await CargarAsync().ConfigureAwait(true);
+            Avisar(aviso);
         }
         catch (Exception ex)
         {
@@ -152,6 +177,9 @@ public partial class TunnelEditorWindow : Window
         }
     }
 
+    /// <summary>Quita el túnel elegido tras confirmarlo, bajando su reenvío si está activo.</summary>
+    /// <param name="sender">El botón de quitar.</param>
+    /// <param name="e">Datos del clic, que acá no se usan.</param>
     private async void AlQuitar(object sender, RoutedEventArgs e)
     {
         if (_elegido is not { } tunel)
@@ -160,10 +188,38 @@ public partial class TunnelEditorWindow : Window
             return;
         }
 
-        await _root.Tunnels.DeleteAsync(tunel.Id).ConfigureAwait(true);
+        try
+        {
+            var quitado = await ReenvioDelTunel.QuitarAsync(
+                    this, tunel, _anfitriones, id => _root.Tunnels.DeleteAsync(id))
+                .ConfigureAwait(true);
 
-        Limpiar();
-        await CargarAsync().ConfigureAwait(true);
+            if (!quitado)
+            {
+                return;
+            }
+
+            Limpiar();
+            await CargarAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            _root.Logger.TechnicalError("quitar el túnel", ex);
+            Fallar("No se pudo quitar el túnel.");
+        }
+    }
+
+    /// <summary>Cierra el editor sin guardar lo que haya en el formulario.</summary>
+    /// <param name="sender">El botón de cerrar.</param>
+    /// <param name="e">Datos del clic, que acá no se usan.</param>
+    private void AlCerrar(object sender, RoutedEventArgs e) => Close();
+
+    /// <summary>Muestra una nota que no es un error, o la oculta si no hay texto.</summary>
+    /// <param name="texto">La nota, o null para ocultarla.</param>
+    private void Avisar(string? texto)
+    {
+        _aviso.Text = texto ?? string.Empty;
+        _aviso.Visibility = texto is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void Limpiar()

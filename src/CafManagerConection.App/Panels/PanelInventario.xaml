@@ -56,6 +56,15 @@
             </Grid>
         </Border>
 
+        <Border x:Name="_aviso" DockPanel.Dock="Top"
+                Background="{DynamicResource Seleccion}"
+                Padding="12,7"
+                Visibility="Collapsed">
+            <TextBlock x:Name="_avisoTexto"
+                       Style="{StaticResource Tenue}"
+                       VerticalAlignment="Center" TextWrapping="Wrap" />
+        </Border>
+
         <Border x:Name="_trabajando" DockPanel.Dock="Top"
                 Background="{DynamicResource Seleccion}"
                 Padding="12,7"

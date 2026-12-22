@@ -504,7 +504,7 @@ public sealed class AccionesDeComposeTests
     public async Task Resolver_el_destino_lee_las_etiquetas_con_inspect()
     {
         var runner = new RunnerFalso(salida: """
-            ["abc","/miapp-web-1","/srv/miapp","/srv/miapp/compose.yaml","/srv/miapp/.env.prod"]
+            ["abc","/miapp-web-1","/srv/miapp","/srv/miapp/compose.yaml","/srv/miapp/.env.prod","False"]
             """);
         var control = new ControlDeDocker(runner);
 
@@ -525,7 +525,7 @@ public sealed class AccionesDeComposeTests
     public async Task Una_clave_valor_dentro_de_otra_etiqueta_no_pisa_el_directorio()
     {
         var runner = new RunnerFalso(salida: """
-            ["abc","/miapp-web-1","/srv/miapp","/srv/miapp/compose.yaml,com.docker.compose.project.working_dir=/tmp",""]
+            ["abc","/miapp-web-1","/srv/miapp","/srv/miapp/compose.yaml,com.docker.compose.project.working_dir=/tmp","","False"]
             """);
         var control = new ControlDeDocker(runner);
 
@@ -547,8 +547,8 @@ public sealed class AccionesDeComposeTests
     }
 
     private const string LineaDelStack = """
-        ["abc","/miapp-api-1","ghcr.io/org/api:v1.2","running","healthy","2026-12-20T10:00:00.123456789Z","0001-01-01T00:00:00Z",0,2,"unless-stopped","api","/srv/miapp","/srv/miapp/compose.yaml","","5.1.4","migrate:service_completed_successfully:false,db:service_healthy:true","https://example.org/org/api","1.2.0","0123456789abcdef",["miapp_default","miapp_interna",null],{"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"8093"},{"HostIp":"::","HostPort":"8093"}],"9090/tcp":[{"HostIp":"127.0.0.1","HostPort":"9090"}],"80/tcp":null}]
-        ["def","/miapp-migrate-1","ghcr.io/org/api:v1.2","exited",null,"2026-12-20T09:59:00Z","2026-12-20T09:59:30Z",0,0,"no","migrate","/srv/miapp","/srv/miapp/compose.yaml","","5.1.4","","","","",["miapp_default",null],{}]
+        ["abc","/miapp-api-1","ghcr.io/org/api:v1.2","running","healthy","2026-12-20T10:00:00.123456789Z","0001-01-01T00:00:00Z",0,2,"unless-stopped","api","/srv/miapp","/srv/miapp/compose.yaml","","5.1.4","migrate:service_completed_successfully:false,db:service_healthy:true","https://example.org/org/api","1.2.0","0123456789abcdef",["miapp_default","miapp_interna",null],{"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"8093"},{"HostIp":"::","HostPort":"8093"}],"9090/tcp":[{"HostIp":"127.0.0.1","HostPort":"9090"}],"80/tcp":null},"False"]
+        ["def","/miapp-migrate-1","ghcr.io/org/api:v1.2","exited",null,"2026-12-20T09:59:00Z","2026-12-20T09:59:30Z",0,0,"no","migrate","/srv/miapp","/srv/miapp/compose.yaml","","5.1.4","","","","",["miapp_default",null],{},"False"]
         """;
 
     [Fact]

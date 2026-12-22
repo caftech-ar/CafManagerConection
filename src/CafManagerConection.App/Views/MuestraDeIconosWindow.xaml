@@ -5,7 +5,8 @@
         Width="1020" Height="720"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource Fondo}"
-        Foreground="{DynamicResource Texto}">
+        Foreground="{DynamicResource Texto}"
+        KeyDown="AlTeclear">
 
     <DockPanel Margin="16">
 

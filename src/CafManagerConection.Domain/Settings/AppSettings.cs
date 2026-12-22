@@ -44,6 +44,14 @@ public sealed record WindowPlacement(int X, int Y, int Width, int Height, bool M
 public sealed record TerminalPreferences(string FontFamily, int FontSize, int ScrollbackLines)
 {
     public static TerminalPreferences Default { get; } = new("Cascadia Mono", 10, 10_000);
+
+    /// <summary>Tope de líneas del historial del terminal: más que eso no se acepta ni se reserva.</summary>
+    public const int MaximoDeHistorial = 200_000;
+
+    /// <summary>Acota un tamaño de historial a lo que el terminal admite.</summary>
+    /// <param name="lineas">El valor pedido o leído de la base.</param>
+    /// <returns>El valor, entre 0 y <see cref="MaximoDeHistorial"/>.</returns>
+    public static int AcotarHistorial(int lineas) => Math.Clamp(lineas, 0, MaximoDeHistorial);
 }
 
 public static class SettingKeys

@@ -162,16 +162,17 @@ public sealed class DetectionTests
     [Fact]
     public async Task La_consulta_usa_el_supervisorctl_que_resolvio_la_deteccion()
     {
-        const string Resuelto = "/opt/app/venv/bin/supervisorctl -c /opt/app/supervisord.conf";
-
         var runner = new RunnerEnDosPasos(
-            $"cmc:linux\ncmc:supctl={Resuelto}\ncmc:supervisord=ok\n");
+            "cmc:linux\ncmc:supbin=/opt/app/venv/bin/supervisorctl\n"
+            + "cmc:supconf=/opt/app/supervisord.conf\ncmc:supervisord=ok\n");
 
         var inventario = new PlatformInventory(runner);
         await inventario.DetectAsync();
         await inventario.GetSupervisorAsync();
 
-        Assert.Equal($"{Resuelto} status", runner.UltimoComando);
+        Assert.Equal(
+            "'/opt/app/venv/bin/supervisorctl' -c '/opt/app/supervisord.conf' status",
+            runner.UltimoComando);
     }
 
     [Fact]

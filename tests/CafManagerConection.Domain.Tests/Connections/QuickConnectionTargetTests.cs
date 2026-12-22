@@ -191,4 +191,20 @@ public class QuickConnectionTargetTests
         Assert.Null(error);
         Assert.True(puerto is 1 or 65535);
     }
+
+    [Theory]
+    [InlineData(@"x -m C:\datos\notas.txt -l y@192.0.2.10")]
+    [InlineData("-m@192.0.2.10")]
+    [InlineData("a\"b@192.0.2.10")]
+    [InlineData("dos palabras@192.0.2.10:22")]
+    public void Un_usuario_con_opciones_embebidas_se_rechaza_y_no_devuelve_destino(string texto)
+    {
+        var ok = QuickConnectionTarget.TryParse(
+            texto, out var usuario, out var host, out _, out var error);
+
+        Assert.False(ok);
+        Assert.Null(usuario);
+        Assert.Equal(string.Empty, host);
+        Assert.Contains("usuario", error, StringComparison.OrdinalIgnoreCase);
+    }
 }

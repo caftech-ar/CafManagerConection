@@ -13,6 +13,7 @@
 
         <Style x:Key="Dato" TargetType="TextBlock" BasedOn="{StaticResource Tenue}">
             <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Setter Property="temas:AyudaDeTextoRecortado.Activa" Value="True" />
         </Style>
 
     </UserControl.Resources>
@@ -31,11 +32,13 @@
                 <StackPanel Grid.Column="0">
                     <TextBlock x:Name="_host" Style="{StaticResource Etiqueta}" Margin="0"
                                Text="Estado del servidor"
-                               TextTrimming="CharacterEllipsis" />
+                               TextTrimming="CharacterEllipsis"
+                               temas:AyudaDeTextoRecortado.Activa="True" />
                     <TextBlock x:Name="_distro" Style="{StaticResource Tenue}" Margin="0,2,0,0"
                                TextWrapping="Wrap" />
                     <TextBlock x:Name="_cpuModelo" Style="{StaticResource Tenue}" Margin="0,2,0,0"
-                               TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                               TextTrimming="CharacterEllipsis" Visibility="Collapsed"
+                               temas:AyudaDeTextoRecortado.Activa="True" />
                 </StackPanel>
 
                 <TextBlock Grid.Column="1" x:Name="_uptime" Style="{StaticResource Tenue}"
@@ -52,17 +55,19 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="Actualizar cada" Style="{StaticResource Tenue}"
+                <DockPanel Grid.Column="0" VerticalAlignment="Center">
+                    <TextBlock DockPanel.Dock="Left" Text="Actualizar cada"
+                               Style="{StaticResource Tenue}"
                                VerticalAlignment="Center" Margin="0,0,6,0" />
 
-                    <ComboBox x:Name="_intervalo" Width="86" Height="24"
+                    <ComboBox DockPanel.Dock="Left" x:Name="_intervalo" Width="86" Height="24"
                               SelectionChanged="AlCambiarIntervalo" />
 
                     <TextBlock x:Name="_ultimaLectura" Style="{StaticResource Tenue}"
                                VerticalAlignment="Center" Margin="10,0,0,0"
-                               TextTrimming="CharacterEllipsis" />
-                </StackPanel>
+                               TextTrimming="CharacterEllipsis"
+                               temas:AyudaDeTextoRecortado.Activa="True" />
+                </DockPanel>
 
                 <Button Grid.Column="1" x:Name="_botonInterfaces" Content="Interfaces…"
                             temas:BotonConIcono.Clave="{x:Static temas:IconosDeLaInterfaz.Interfaces}"
@@ -133,14 +138,21 @@
                         <DataTemplate>
                             <StackPanel Margin="0,0,0,10">
                                 <Grid>
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="{Binding Punto}" />
-                                        <TextBlock Text="{Binding Tipo}"
-                                                   Style="{StaticResource Tenue}"
-                                                   Margin="6,0,0,0" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal"
-                                                HorizontalAlignment="Right">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock Grid.Column="0"
+                                               TextTrimming="CharacterEllipsis"
+                                               temas:AyudaDeTextoRecortado.Activa="True">
+                                        <Run Text="{Binding Punto, Mode=OneWay}" /><Run Text="  " /><Run Text="{Binding Tipo, Mode=OneWay}"
+                                              Foreground="{DynamicResource TextoTenue}"
+                                              FontSize="{StaticResource CuerpoChico}" />
+                                    </TextBlock>
+
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal"
+                                                Margin="8,0,0,0">
                                         <TextBlock Text="{Binding Nivel}"
                                                    Foreground="{Binding Color}"
                                                    Margin="0,0,8,0" />
@@ -164,10 +176,17 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Grid Margin="0,0,0,4">
-                                    <TextBlock Text="{Binding Dispositivo}" />
-                                    <TextBlock Text="{Binding Detalle}"
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock Grid.Column="0" Text="{Binding Dispositivo}"
+                                               TextTrimming="CharacterEllipsis"
+                                               temas:AyudaDeTextoRecortado.Activa="True" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Detalle}"
                                                Style="{StaticResource Tenue}"
-                                               HorizontalAlignment="Right" />
+                                               Margin="8,0,0,0" />
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -180,23 +199,33 @@
                         <DataTemplate>
                             <StackPanel Margin="0,0,0,9">
                                 <Grid>
-                                    <StackPanel Orientation="Horizontal">
-                                        <Ellipse Width="7" Height="7" Margin="0,0,6,0"
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <DockPanel Grid.Column="0">
+                                        <Ellipse DockPanel.Dock="Left" Width="7" Height="7"
+                                                 Margin="0,0,6,0"
                                                  VerticalAlignment="Center"
                                                  Fill="{Binding Color}" />
-                                        <TextBlock Text="{Binding Interfaz}" />
-                                    </StackPanel>
-                                    <TextBlock Text="{Binding Detalle}"
+                                        <TextBlock Text="{Binding Interfaz}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   temas:AyudaDeTextoRecortado.Activa="True" />
+                                    </DockPanel>
+                                    <TextBlock Grid.Column="1" Text="{Binding Detalle}"
                                                Style="{StaticResource Tenue}"
-                                               HorizontalAlignment="Right" />
+                                               Margin="8,0,0,0" />
                                 </Grid>
                                 <TextBlock Text="{Binding Direcciones}"
                                            Style="{StaticResource Tenue}"
                                            Margin="13,1,0,0" TextTrimming="CharacterEllipsis"
+                                           temas:AyudaDeTextoRecortado.Activa="True"
                                            Visibility="{Binding VisibilidadDirecciones}" />
                                 <TextBlock Text="{Binding Enlace}"
                                            Style="{StaticResource Tenue}"
-                                           Margin="13,1,0,0" TextTrimming="CharacterEllipsis" />
+                                           Margin="13,1,0,0" TextTrimming="CharacterEllipsis"
+                                           temas:AyudaDeTextoRecortado.Activa="True" />
                             </StackPanel>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
@@ -210,12 +239,18 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Grid Margin="0,0,0,3">
-                                    <TextBlock Text="{Binding Destino}"
-                                               Foreground="{Binding Color}" />
-                                    <TextBlock Text="{Binding Detalle}"
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock Grid.Column="0" Text="{Binding Destino}"
+                                               Foreground="{Binding Color}"
+                                               TextTrimming="CharacterEllipsis"
+                                               temas:AyudaDeTextoRecortado.Activa="True" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Detalle}"
                                                Style="{StaticResource Tenue}"
-                                               HorizontalAlignment="Right"
-                                               TextTrimming="CharacterEllipsis" />
+                                               Margin="8,0,0,0" />
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -278,10 +313,17 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Grid Margin="0,0,0,3">
-                                    <TextBlock Text="{Binding Sensor}" />
-                                    <TextBlock Text="{Binding Grados}"
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock Grid.Column="0" Text="{Binding Sensor}"
+                                               TextTrimming="CharacterEllipsis"
+                                               temas:AyudaDeTextoRecortado.Activa="True" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Grados}"
                                                Foreground="{Binding Color}"
-                                               HorizontalAlignment="Right" />
+                                               Margin="8,0,0,0" />
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -294,7 +336,8 @@
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
                             <TextBlock Text="{Binding}" Foreground="{DynamicResource MedidaCritica}"
-                                       Margin="0,0,0,2" TextTrimming="CharacterEllipsis" />
+                                       Margin="0,0,0,2" TextTrimming="CharacterEllipsis"
+                                       temas:AyudaDeTextoRecortado.Activa="True" />
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>

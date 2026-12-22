@@ -46,6 +46,9 @@ public static class ConnectionValidator
         return ValidationResult.Valid;
     }
 
+    /// <summary>Valida los datos de una conexión antes de guardarla, incluido el usuario y la ruta de clave que viajan a las herramientas externas.</summary>
+    /// <param name="record">La conexión con sus ajustes por protocolo.</param>
+    /// <returns>El resultado con un error por cada campo inválido.</returns>
     public static ValidationResult Validate(ConnectionRecord record)
     {
         var errors = new List<ValidationError>();
@@ -75,6 +78,18 @@ public static class ConnectionValidator
         if (c.Port is { } port && (port < 1 || port > 65535))
         {
             errors.Add(new ValidationError(nameof(c.Port), "El puerto debe estar entre 1 y 65535."));
+        }
+
+        if (c.Protocol == Protocol.Ssh
+            && ArgumentosAdmisibles.MotivoDelUsuario(c.UserName) is { } motivoDelUsuario)
+        {
+            errors.Add(new ValidationError(nameof(c.UserName), motivoDelUsuario));
+        }
+
+        if (record.Ssh is { } sshConClave
+            && ArgumentosAdmisibles.MotivoDeLaRutaDeClave(sshConClave.PrivateKeyPath) is { } motivoDeLaClave)
+        {
+            errors.Add(new ValidationError(nameof(sshConClave.PrivateKeyPath), motivoDeLaClave));
         }
 
         if (c.Notes is { Length: > Connection.MaxNotesLength })
